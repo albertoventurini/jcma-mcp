@@ -69,6 +69,9 @@ public final class FindReferencesTool implements ToolHandler {
         try {
             QueryService q = svc.get();
             if (posMode) {
+                if (ToolSupport.escapesRepo(q.repoRoot(), file)) {
+                    return ToolSupport.outsideRepoHint(q.repoRoot(), file);
+                }
                 References refs =
                         q.findReferencesAt(Path.of(file), new Position(line, col), ToolSupport.DEFAULT_DEADLINE);
                 return budget.apply(name(), ToolResult.of(Shaping.references(refs)));

@@ -70,6 +70,9 @@ public final class FindSubtypesTool implements ToolHandler {
         try {
             QueryService q = svc.get();
             if (posMode) {
+                if (ToolSupport.escapesRepo(q.repoRoot(), file)) {
+                    return ToolSupport.outsideRepoHint(q.repoRoot(), file);
+                }
                 Hierarchy.Result res =
                         q.subtypesTransitiveAt(Path.of(file), new Position(line, col), ToolSupport.DEFAULT_DEADLINE);
                 return budget.apply(name(), ToolResult.of(Shaping.hierarchy("Subtypes", null, res)));

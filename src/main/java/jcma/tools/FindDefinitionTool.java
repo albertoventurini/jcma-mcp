@@ -70,6 +70,9 @@ public final class FindDefinitionTool implements ToolHandler {
         try {
             QueryService q = svc.get();
             if (posMode) {
+                if (ToolSupport.escapesRepo(q.repoRoot(), file)) {
+                    return ToolSupport.outsideRepoHint(q.repoRoot(), file);
+                }
                 Optional<Definition> def =
                         q.findDefinitionAt(Path.of(file), new Position(line, col), ToolSupport.DEFAULT_DEADLINE);
                 if (def.isEmpty()) {

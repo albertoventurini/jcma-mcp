@@ -65,7 +65,7 @@ public final class SkimJavaTool implements ToolHandler {
     public JsonValue schema() {
         JsonObject props = JsonObject.empty()
                 .with("path", ToolSupport.typed("string",
-                        "The `.java` file to skim (repo-relative or absolute)."))
+                        "The `.java` file to skim (repo-relative or absolute), inside the served repo."))
                 .with("inlineBodyMaxChars", ToolSupport.typed("integer",
                         "Inline a method body when its normalized length is at most this (default "
                                 + DEFAULT_INLINE_BODY_MAX_CHARS + "); longer bodies elide to `{ … }`."))
@@ -83,6 +83,9 @@ public final class SkimJavaTool implements ToolHandler {
         String pathArg = in.optString("path");
         if (pathArg == null || pathArg.isEmpty()) {
             return ToolResult.error("skim_java: provide a `path`");
+        }
+        if (ToolSupport.escapesRepo(repoRoot, pathArg)) {
+            return ToolSupport.outsideRepoHint(repoRoot, pathArg);
         }
         Path file = resolve(pathArg);
         if (!Files.isRegularFile(file)) {

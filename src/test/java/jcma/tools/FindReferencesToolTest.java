@@ -111,6 +111,31 @@ class FindReferencesToolTest {
         }
     }
 
+    @Test
+    void positionOutsideRepoIsRefused(@TempDir Path indexDir) throws Exception {
+        try (QueryService svc = ToolTestSupport.queryService(REFS, indexDir)) {
+            // A position-mode file under a sibling repo provably escapes the indexed root → an explicit
+            // boundary refusal, not a silent-wrong empty result against the wrong workspace.
+            ToolResult r = tool(svc).call(args(
+                    "{\"file\":\"/nonexistent-sibling-repo/Other.java\",\"line\":1,\"col\":1}"));
+            assertTrue(r.isError(), () -> r.render());
+            String out = r.render();
+            assertTrue(out.contains("outside the indexed repo"), out);
+            assertTrue(out.contains("jcma serve"), out);
+        }
+    }
+
+    @Test
+    void nameModeMissStaysPlainNoScopeFooter(@TempDir Path indexDir) throws Exception {
+        try (QueryService svc = ToolTestSupport.queryService(REFS, indexDir)) {
+            // A name miss is undetectable (typo / jar-only / cross-repo) — it stays the plain error,
+            // never a speculative scope footer.
+            String out = tool(svc).call(args("{\"symbol\":\"doesNotExist\"}")).render();
+            assertFalse(out.contains("outside"), "no scope footer on a name miss: " + out);
+            assertFalse(out.contains("another repository"), out);
+        }
+    }
+
     private static JsonValue args(String json) {
         return JsonReader.parse(json);
     }

@@ -118,7 +118,8 @@ public final class GrepJavaTool implements ToolHandler {
                 .with("kind", ToolSupport.typed("string",
                         "Optional declaration-kind filter (symbol tier only).").with("enum", ToolSupport.kindEnum()))
                 .with("path", ToolSupport.typed("string",
-                        "Optional repo-relative glob scoping the search (e.g. `src/main/**`, `**/*Test.java`)."))
+                        "Optional repo-relative glob scoping the search, inside the served repo "
+                                + "(e.g. `src/main/**`, `**/*Test.java`)."))
                 .with("output", ToolSupport.typed("string",
                                 "Output shape (default content).")
                         .with("enum", new JsonValue.JsonArray(List.of(
@@ -186,6 +187,9 @@ public final class GrepJavaTool implements ToolHandler {
 
         try {
             QueryService q = svc.get();
+            if (pathGlob != null && ToolSupport.globEscapesRepo(q.repoRoot(), pathGlob)) {
+                return ToolSupport.outsideRepoHint(q.repoRoot(), pathGlob);
+            }
             // Uncapped + path-scoped scans (Integer.MAX_VALUE): the true totals are free (the scan is
             // uncapped) and the path filter runs before ranking/limit, so every total below is honest.
             List<SymbolHit> symbols = match == Match.TEXT

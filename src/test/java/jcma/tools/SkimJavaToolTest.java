@@ -11,6 +11,7 @@ import jcma.response.ToolResult;
 import java.nio.file.Path;
 import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * {@code skim_java} tool (red-first) — the §6 front door for the "read this file to learn its shape"
@@ -79,6 +80,18 @@ class SkimJavaToolTest {
     void missingFileIsACleanToolError() {
         ToolResult r = tool().call(args("{\"path\":\"src/test/resources/fixtures/skim/Nope.java\"}"));
         assertTrue(r.isError(), "a missing file is a tool error: " + r.render());
+    }
+
+    @Test
+    void outsideRepoIsRefused(@TempDir Path root) {
+        // A path that provably escapes the served root is refused with the boundary message — scope
+        // beats existence (no FS access needed, so the file need not exist).
+        SkimJavaTool t = new SkimJavaTool(root);
+        ToolResult r = t.call(args("{\"path\":\"/nonexistent-sibling-repo/Other.java\"}"));
+        assertTrue(r.isError(), () -> r.render());
+        String out = r.render();
+        assertTrue(out.contains("outside the indexed repo"), out);
+        assertTrue(out.contains("jcma serve"), out);
     }
 
     @Test

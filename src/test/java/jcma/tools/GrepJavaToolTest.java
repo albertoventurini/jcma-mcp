@@ -274,6 +274,31 @@ class GrepJavaToolTest {
         }
     }
 
+    @Test
+    void outOfRepoGlobIsRefused(@TempDir Path indexDir) throws Exception {
+        try (QueryService svc = ToolTestSupport.queryService(GREP, indexDir)) {
+            // grep reads no out-of-repo file, but a glob whose literal prefix escapes the root would
+            // otherwise return a truthful-but-confusing "no matches" — make the crossing explicit.
+            ToolResult r = tool(svc).call(args("{\"query\":\"lookup\",\"path\":\"../nxcode/**\"}"));
+            assertTrue(r.isError(), () -> r.render());
+            String out = r.render();
+            assertTrue(out.contains("outside the indexed repo"), out);
+            assertTrue(out.contains("jcma serve"), out);
+        }
+    }
+
+    @Test
+    void inRepoOrWildcardLeadingGlobNotRefused(@TempDir Path indexDir) throws Exception {
+        try (QueryService svc = ToolTestSupport.queryService(GREP, indexDir)) {
+            // An in-repo literal prefix and a wildcard-leading glob (no literal prefix) both run normally
+            // — the guard keys on the literal prefix only, so it never over-fires.
+            assertFalse(tool(svc).call(args("{\"query\":\"lookup\",\"path\":\"src/main/**\"}")).isError(),
+                    "an in-repo glob runs normally");
+            assertFalse(tool(svc).call(args("{\"query\":\"lookup\",\"path\":\"**/*Test.java\"}")).isError(),
+                    "a wildcard-leading glob runs normally");
+        }
+    }
+
     private static JsonValue args(String json) {
         return JsonReader.parse(json);
     }
