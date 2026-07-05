@@ -46,7 +46,7 @@ final class Search {
                 Symbol s = store.symbol(id);
                 out.printf("#%-5d %-12s %-4s %-48s %-20s %s%s%n",
                         id, s.kind(), s.sourceSet(), s.moniker(), s.name(), site(s),
-                        s.signature() == null ? "" : "  " + s.signature());
+                        s.signature() == null ? "" : "  " + jcma.index.SyntheticSymbol.render(s.signature()));
             }
             return 0;
         } catch (Exception e) {

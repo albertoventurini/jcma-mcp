@@ -5,6 +5,12 @@ import jcma.engine.Outline;
 import jcma.engine.StructuralParser;
 import jcma.engine.UsageSite;
 import jcma.obs.Metrics;
+import jcma.synth.FieldInfo;
+import jcma.synth.MemberSig;
+import jcma.synth.SyntheticMember;
+import jcma.synth.SyntheticMemberRegistry;
+import jcma.synth.Target;
+import jcma.synth.TypeContext;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -63,15 +69,28 @@ public final class Indexer {
 
     private final StructuralParser parser = new StructuralParser();
     private final Metrics metrics;
+    /** Active synthetic-member providers (Lombok, …); an empty registry makes synthesis a no-op. */
+    private final SyntheticMemberRegistry synthetics;
 
-    /** An indexer with no metrics ({@link Metrics#noop()}). */
+    /** An indexer with no metrics ({@link Metrics#noop()}) and the default synthetic-member registry. */
     public Indexer() {
         this(Metrics.noop());
     }
 
     /** An indexer that records throughput metrics (files, symbols, per-file parse time) into {@code metrics}. */
     public Indexer(Metrics metrics) {
+        this(metrics, defaultSynthetics());
+    }
+
+    /** An indexer with an explicit synthetic-member registry (e.g. {@link SyntheticMemberRegistry#disabled()}). */
+    public Indexer(Metrics metrics, SyntheticMemberRegistry synthetics) {
         this.metrics = metrics;
+        this.synthetics = synthetics;
+    }
+
+    /** The default synthetic-member registry — the shared, flag-gated switch (default-on). */
+    private static SyntheticMemberRegistry defaultSynthetics() {
+        return SyntheticMemberRegistry.defaultRegistry();
     }
 
     /**
@@ -103,7 +122,7 @@ public final class Indexer {
         List<MonikerEdge> edges = new ArrayList<>();
         String packageMoniker = Moniker.forPackage(fo.packageName());
         for (Outline type : fo.types()) {
-            walk(type, packageMoniker, null, fo.packageName(), fileId, sourceSet, symbols, edges);
+            walk(type, packageMoniker, null, fo.packageName(), fo.imports(), fileId, sourceSet, symbols, edges);
         }
         // Three projections off the same parse: declarations (symbols/edges), the D2 text corpus
         // (M3 task-01), and the use-sites (the usage-name index input) — no extra parse for any.
@@ -204,7 +223,7 @@ public final class Indexer {
      * {@code enclosingFqn} is the dotted FQN context for a readable signature.
      */
     private void walk(Outline o, String parentMoniker, String enclosingMoniker, String enclosingFqn,
-            int fileId, SourceSet sourceSet, List<Symbol> symbols, List<MonikerEdge> edges) {
+            List<String> imports, int fileId, SourceSet sourceSet, List<Symbol> symbols, List<MonikerEdge> edges) {
         String moniker;
         String signature;
         String childFqn = enclosingFqn;
@@ -241,9 +260,109 @@ public final class Indexer {
         }
         if (isType) {
             for (Outline child : o.children()) {
-                walk(child, moniker, moniker, childFqn, fileId, sourceSet, symbols, edges);
+                walk(child, moniker, moniker, childFqn, imports, fileId, sourceSet, symbols, edges);
+            }
+            synthesize(o, moniker, childFqn, imports, fileId, sourceSet, symbols, edges);
+        }
+    }
+
+    // ------------------------------------------------------------------ synthetic members
+
+    /**
+     * Ask the {@link #synthetics} registry (never Lombok directly) what members a code generator would
+     * add to {@code type}, and emit each as a synthetic {@link Symbol} + {@link EdgeType#CONTAINS}
+     * edge. Each carries the {@link Symbol#SYNTHETIC} flag, a range pointing at the inducing field (or
+     * the type), and a signature encoded with its surfaced marker (plan §Surfacing).
+     */
+    private void synthesize(Outline type, String typeMoniker, String typeFqn, List<String> imports,
+            int fileId, SourceSet sourceSet, List<Symbol> symbols, List<MonikerEdge> edges) {
+        if (!synthetics.isEnabled()) {
+            return;
+        }
+        TypeContext ctx = typeContext(type, imports);
+        for (SyntheticMember member : synthetics.membersFor(ctx)) {
+            emitSynthetic(member, type, typeMoniker, typeFqn, fileId, sourceSet, symbols, edges);
+        }
+    }
+
+    /** The neutral {@link TypeContext} for a type {@link Outline} (its annotations, fields, members, imports). */
+    private static TypeContext typeContext(Outline type, List<String> imports) {
+        List<FieldInfo> fields = new ArrayList<>();
+        List<MemberSig> members = new ArrayList<>();
+        for (Outline child : type.children()) {
+            switch (child.kind()) {
+                case FIELD -> fields.add(new FieldInfo(child.name(),
+                        child.signature() == null ? "Object" : child.signature(),
+                        child.modifiers().contains("static"), child.modifiers().contains("final"),
+                        child.annotations()));
+                case METHOD, CONSTRUCTOR -> members.add(new MemberSig(child.name(), child.paramTypes().size()));
+                default -> { /* nested types / enum constants don't gate synthesis */ }
             }
         }
+        return new TypeContext(type.name(), type.annotations(), fields, members, imports);
+    }
+
+    /**
+     * Emit one synthetic member (recursively, for a nested builder {@link SyntheticMember.Kind#TYPE}).
+     * {@code owner} is the source-declared type whose field/type ranges the member anchors on;
+     * {@code parentMoniker}/{@code parentFqn} are the containing symbol (the type, or the builder).
+     */
+    private void emitSynthetic(SyntheticMember member, Outline owner, String parentMoniker, String parentFqn,
+            int fileId, SourceSet sourceSet, List<Symbol> symbols, List<MonikerEdge> edges) {
+        String moniker = SyntheticMonikers.moniker(member.kind(), parentMoniker, member.name(), member.paramTypes());
+        String base = syntheticSignature(member, parentFqn);
+        String signature = SyntheticSymbol.encode(base, member.inducingAnnotation(), anchorPhrase(member.target()));
+        Range range = anchorRange(member.target(), owner);
+        int flags = SourceSet.flagBits(sourceSet) | Symbol.SYNTHETIC;
+        symbols.add(new Symbol(moniker, syntheticKind(member.kind()), flags, parentMoniker, fileId,
+                range, member.name(), signature));
+        edges.add(new MonikerEdge(parentMoniker, moniker, EdgeType.CONTAINS, Occurrence.NONE));
+
+        if (member.kind() == SyntheticMember.Kind.TYPE) {
+            String childFqn = parentFqn + "." + member.name();
+            for (SyntheticMember nested : member.members()) {
+                emitSynthetic(nested, owner, moniker, childFqn, fileId, sourceSet, symbols, edges);
+            }
+        }
+    }
+
+    /** The base (pre-marker) signature for a synthetic member, mirroring a real member's rendering. */
+    private static String syntheticSignature(SyntheticMember member, String parentFqn) {
+        List<String> params = jcma.synth.Signatures.eraseGenerics(member.paramTypes());
+        return switch (member.kind()) {
+            case METHOD -> parentFqn + "." + member.name() + "(" + String.join(",", params) + ")";
+            case CONSTRUCTOR -> parentFqn + ".<init>(" + String.join(",", params) + ")";
+            case FIELD -> parentFqn + "." + member.name();
+            case TYPE -> parentFqn + "." + member.name();
+        };
+    }
+
+    /** A synthetic member's declaration range: the inducing field's, or the owning type's. */
+    private static Range anchorRange(Target target, Outline owner) {
+        if (target.anchor() == Target.Anchor.FIELD) {
+            for (Outline child : owner.children()) {
+                if (child.kind() == Outline.Kind.FIELD && child.name().equals(target.fieldName())) {
+                    return new Range(child.startLine(), child.startCol(), child.endLine(), child.endCol());
+                }
+            }
+        }
+        return new Range(owner.startLine(), owner.startCol(), owner.endLine(), owner.endCol());
+    }
+
+    /** The human anchor phrase for the surfaced marker ({@code field 'name'} / {@code type declaration}). */
+    private static String anchorPhrase(Target target) {
+        return target.anchor() == Target.Anchor.FIELD
+                ? "field '" + target.fieldName() + "'"
+                : "type declaration";
+    }
+
+    private static SymbolKind syntheticKind(SyntheticMember.Kind kind) {
+        return switch (kind) {
+            case METHOD -> SymbolKind.METHOD;
+            case CONSTRUCTOR -> SymbolKind.CONSTRUCTOR;
+            case FIELD -> SymbolKind.FIELD;
+            case TYPE -> SymbolKind.CLASS;
+        };
     }
 
     private static SymbolKind mapKind(Outline.Kind kind) {

@@ -56,7 +56,7 @@ final class IndexDump {
                 Symbol s = store.symbol(id);
                 out.printf("#%-5d %-12s %-48s %-20s %s%s%n",
                         id, s.kind(), s.moniker(), s.name(), site(s),
-                        s.signature() == null ? "" : "  " + s.signature());
+                        s.signature() == null ? "" : "  " + jcma.index.SyntheticSymbol.render(s.signature()));
             }
             return 0;
         } catch (Exception e) {

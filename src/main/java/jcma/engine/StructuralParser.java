@@ -7,6 +7,8 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ParserConfiguration.LanguageLevel;
 import com.github.javaparser.Range;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.AnnotationDeclaration;
 import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
@@ -22,8 +24,11 @@ import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.comments.Comment;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
+import com.github.javaparser.ast.nodeTypes.NodeWithModifiers;
 import com.github.javaparser.ast.stmt.BlockStmt;
 
 import java.io.IOException;
@@ -111,11 +116,15 @@ public final class StructuralParser {
         /** The package + top-level declarations as a tree. */
         public FileOutline outline() {
             String packageName = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            List<String> imports = new ArrayList<>();
+            for (ImportDeclaration imp : cu.getImports()) {
+                imports.add(imp.getNameAsString());
+            }
             List<Outline> types = new ArrayList<>();
             for (TypeDeclaration<?> td : cu.getTypes()) {
                 types.add(outlineOf(td));
             }
-            return new FileOutline(packageName, types);
+            return new FileOutline(packageName, imports, types);
         }
 
         /** The file's use-sites (the seven occurrence categories). */
@@ -342,20 +351,25 @@ public final class StructuralParser {
         List<Outline> children = new ArrayList<>();
         if (td instanceof RecordDeclaration record) {
             // Record components become FIELD symbols (the implicit canonical constructor is not emitted).
+            // A component is implicitly final; its FIELD signature carries its textual type.
             for (Parameter component : record.getParameters()) {
-                children.add(leaf(Outline.Kind.FIELD, component.getNameAsString(), null, List.of(), component));
+                children.add(leaf(Outline.Kind.FIELD, component.getNameAsString(),
+                        component.getType().asString(), List.of(),
+                        annotationsOf(component), List.of("final"), component));
             }
         }
         if (td instanceof EnumDeclaration enumDecl) {
             // Enum constants live in getEntries(), not getMembers().
             for (EnumConstantDeclaration entry : enumDecl.getEntries()) {
-                children.add(leaf(Outline.Kind.ENUM_CONSTANT, entry.getNameAsString(), null, List.of(), entry));
+                children.add(leaf(Outline.Kind.ENUM_CONSTANT, entry.getNameAsString(), null, List.of(),
+                        annotationsOf(entry), List.of(), entry));
             }
         }
         for (BodyDeclaration<?> member : td.getMembers()) {
             addMember(children, member);
         }
-        return node(typeKind(td), td.getNameAsString(), td.getNameAsString(), List.of(), td, children);
+        return node(typeKind(td), td.getNameAsString(), td.getNameAsString(), List.of(),
+                annotationsOf(td), modifiersOf(td), td, children);
     }
 
     private void addMember(List<Outline> out, BodyDeclaration<?> member) {
@@ -364,23 +378,61 @@ public final class StructuralParser {
         } else if (member instanceof MethodDeclaration method) {
             List<String> params = paramTypes(method.getParameters());
             out.add(leaf(Outline.Kind.METHOD, method.getNameAsString(),
-                    localSig(method.getNameAsString(), params), params, method));
+                    localSig(method.getNameAsString(), params), params,
+                    annotationsOf(method), modifiersOf(method), method));
         } else if (member instanceof ConstructorDeclaration ctor) {
             List<String> params = paramTypes(ctor.getParameters());
             out.add(leaf(Outline.Kind.CONSTRUCTOR, ctor.getNameAsString(),
-                    localSig("<init>", params), params, ctor));
+                    localSig("<init>", params), params,
+                    annotationsOf(ctor), modifiersOf(ctor), ctor));
         } else if (member instanceof FieldDeclaration field) {
             // One declaration can declare several variables (`int a, b;`) → one FIELD symbol each.
+            // Annotations/modifiers live on the FieldDeclaration; the FIELD signature carries the type.
+            List<String> annotations = annotationsOf(field);
+            List<String> modifiers = modifiersOf(field);
             for (VariableDeclarator var : field.getVariables()) {
-                out.add(leaf(Outline.Kind.FIELD, var.getNameAsString(), null, List.of(), var));
+                out.add(leaf(Outline.Kind.FIELD, var.getNameAsString(), var.getType().asString(),
+                        List.of(), annotations, modifiers, var));
             }
         } else if (member instanceof EnumConstantDeclaration constant) {
-            out.add(leaf(Outline.Kind.ENUM_CONSTANT, constant.getNameAsString(), null, List.of(), constant));
+            out.add(leaf(Outline.Kind.ENUM_CONSTANT, constant.getNameAsString(), null, List.of(),
+                    annotationsOf(constant), List.of(), constant));
         } else if (member instanceof AnnotationMemberDeclaration element) {
             out.add(leaf(Outline.Kind.METHOD, element.getNameAsString(),
-                    localSig(element.getNameAsString(), List.of()), List.of(), element));
+                    localSig(element.getNameAsString(), List.of()), List.of(),
+                    annotationsOf(element), modifiersOf(element), element));
         }
         // Initializer blocks, compact record constructors, etc. are not Tier-1 symbols → skipped.
+    }
+
+    /** Simple annotation names on a declaration ({@code @lombok.Data} → {@code Data}), or empty. */
+    private static List<String> annotationsOf(Node n) {
+        if (!(n instanceof NodeWithAnnotations<?> na)) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (AnnotationExpr a : na.getAnnotations()) {
+            out.add(simpleName(a.getNameAsString()));
+        }
+        return out;
+    }
+
+    /** Modifier keywords on a declaration ({@code static}, {@code final}, {@code public}, …), or empty. */
+    private static List<String> modifiersOf(Node n) {
+        if (!(n instanceof NodeWithModifiers<?> nm)) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (Modifier m : nm.getModifiers()) {
+            out.add(m.getKeyword().asString());
+        }
+        return out;
+    }
+
+    /** The last dotted segment of a possibly-qualified name ({@code lombok.Data} → {@code Data}). */
+    private static String simpleName(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? name : name.substring(dot + 1);
     }
 
     private static Outline.Kind typeKind(TypeDeclaration<?> td) {
@@ -431,15 +483,17 @@ public final class StructuralParser {
         return name + "(" + String.join(",", paramTypes) + ")";
     }
 
-    private static Outline leaf(Outline.Kind kind, String name, String signature, List<String> params, Node n) {
-        return node(kind, name, signature, params, n, List.of());
+    private static Outline leaf(Outline.Kind kind, String name, String signature, List<String> params,
+            List<String> annotations, List<String> modifiers, Node n) {
+        return node(kind, name, signature, params, annotations, modifiers, n, List.of());
     }
 
     private static Outline node(Outline.Kind kind, String name, String signature, List<String> params,
-            Node n, List<Outline> children) {
+            List<String> annotations, List<String> modifiers, Node n, List<Outline> children) {
         return n.getRange()
-                .map(r -> new Outline(kind, name, signature, params,
+                .map(r -> new Outline(kind, name, signature, params, annotations, modifiers,
                         r.begin.line, r.begin.column, r.end.line, r.end.column, children))
-                .orElseGet(() -> new Outline(kind, name, signature, params, -1, -1, -1, -1, children));
+                .orElseGet(() -> new Outline(kind, name, signature, params, annotations, modifiers,
+                        -1, -1, -1, -1, children));
     }
 }

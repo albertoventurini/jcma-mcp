@@ -42,10 +42,14 @@ public final class Shaping {
 
     private Shaping() {}
 
-    /** Signature if non-null, else the fallback moniker with a leading {@code ~} phantom-marker stripped. */
+    /**
+     * Signature if non-null, else the fallback moniker with a leading {@code ~} phantom-marker
+     * stripped. A synthetic node's signature carries an encoded marker suffix, expanded here (the
+     * single display funnel) so a synthetic node is never shown without its label (plan §Surfacing).
+     */
     static String display(String signature, String fallbackMoniker) {
         if (signature != null) {
-            return signature;
+            return jcma.index.SyntheticSymbol.render(signature);
         }
         return fallbackMoniker.startsWith("~") ? fallbackMoniker.substring(1) : fallbackMoniker;
     }
@@ -115,7 +119,7 @@ public final class Shaping {
         String location = (n.file() == null || n.line() < 0) ? EXTERNAL : n.file() + ":" + n.line();
         String detail = relationLabel(n.via()) + " → depth " + n.depth();
         String kind = n.kind() == null ? null : n.kind().name();
-        return new SymbolFragment(n.signature(), kind, location, detail);
+        return new SymbolFragment(jcma.index.SyntheticSymbol.render(n.signature()), kind, location, detail);
     }
 
     /** The lower-case edge-keyword label for a hierarchy {@code via} edge ({@code extends}/{@code implements}/…). */

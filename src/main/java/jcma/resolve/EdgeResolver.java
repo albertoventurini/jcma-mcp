@@ -1,6 +1,7 @@
 package jcma.resolve;
 
 import jcma.engine.AnalysisEngine;
+import jcma.engine.DeclKind;
 import jcma.engine.JavaParserEngine;
 import jcma.engine.HierarchyKind;
 import jcma.engine.OccurrenceKind;
@@ -18,11 +19,14 @@ import jcma.index.CompactionPolicy;
 import jcma.index.EdgeType;
 import jcma.index.FileIndex;
 import jcma.index.LsmStore;
+import jcma.index.Moniker;
 import jcma.index.MonikerEdge;
 import jcma.index.Occurrence;
 import jcma.index.Range;
 import jcma.index.Symbol;
 import jcma.index.SymbolKind;
+import jcma.index.SyntheticMonikers;
+import jcma.synth.SyntheticMember;
 import jcma.index.UsageNameIndex;
 import jcma.index.UsageNameIndexer;
 import jcma.obs.Metrics;
@@ -132,7 +136,15 @@ public final class EdgeResolver implements AutoCloseable {
         this.repoRoot = repoRoot;
         this.metrics = metrics;
         for (Symbol s : store.liveSymbols()) {
-            symbolsByFile.computeIfAbsent(s.fileId(), k -> new ArrayList<>()).add(s);
+            // enclosingMoniker finds the smallest declaration covering a position — the enclosing symbol
+            // of a use-site, and the real type a synthetic target anchors on. A synthetic member is
+            // NEITHER: it has no source body (nothing is enclosed by it) and a type-anchored synthetic
+            // (e.g. @Data's no-arg <init>()) shares its type's exact range, so leaving it in would let it
+            // shadow the real type at that type's own position. Exclude it; symbolByMoniker keeps it (for
+            // display / target lookup). The synthetic moniker is always computed via SyntheticMonikers.
+            if (!s.isSynthetic()) {
+                symbolsByFile.computeIfAbsent(s.fileId(), k -> new ArrayList<>()).add(s);
+            }
             symbolByMoniker.put(s.moniker(), s);
         }
     }
@@ -874,6 +886,14 @@ public final class EdgeResolver implements AutoCloseable {
 
     /** A resolved target's graph moniker: the project decl's moniker, or a phantom from its signature. */
     private String targetMoniker(ResolvedTarget t) {
+        if (t.synthetic() != null) {
+            // A synthetic (code-generated) member: mint via the SAME SyntheticMonikers the indexer used,
+            // so the confirmed edge lands on the index-time node (the moniker-consistency invariant).
+            String m = syntheticMoniker(t);
+            if (m != null) {
+                return m;
+            }
+        }
         if (t.declFile() != null) {
             // Attribute by the declaration's start position, column-precise: a single-line record's
             // components share the header line, so a line-only match would resolve a type reference to a
@@ -886,6 +906,35 @@ public final class EdgeResolver implements AutoCloseable {
         // External (jar/JDK) or unlocatable project decl → a phantom node keyed by its signature.
         String key = t.signature() != null ? t.signature() : t.fqn();
         return key == null ? null : "~" + key;
+    }
+
+    /**
+     * The moniker of a synthetic-member target: the <em>real</em> ancestor type's moniker (via the same
+     * column-precise {@link #enclosingMoniker} the declaration bridge uses), then {@link Moniker#forType}
+     * down through any synthetic enclosing types (a builder chain), then {@link SyntheticMonikers#moniker}
+     * — the one function the indexer also calls, which is what makes the two monikers identical. Returns
+     * {@code null} when the real type is unlocatable, so {@link #targetMoniker} falls back to a phantom.
+     */
+    private String syntheticMoniker(ResolvedTarget t) {
+        String parent = enclosingMoniker(fileIdOf(t.declFile()), t.declLine(), t.declCol());
+        if (parent == null) {
+            return null;
+        }
+        for (String typeName : t.synthetic().typePath()) {
+            parent = Moniker.forType(parent, typeName);
+        }
+        return SyntheticMonikers.moniker(declKindToSynthKind(t.kind()), parent,
+                t.synthetic().name(), t.synthetic().erasedParams());
+    }
+
+    /** Map a resolved {@link DeclKind} to the synthetic member {@link SyntheticMember.Kind} its moniker keys on. */
+    private static SyntheticMember.Kind declKindToSynthKind(DeclKind kind) {
+        return switch (kind) {
+            case METHOD -> SyntheticMember.Kind.METHOD;
+            case CONSTRUCTOR -> SyntheticMember.Kind.CONSTRUCTOR;
+            case FIELD -> SyntheticMember.Kind.FIELD;
+            default -> SyntheticMember.Kind.TYPE; // CLASS/INTERFACE/ENUM/ANNOTATION → a synthetic type
+        };
     }
 
     /**

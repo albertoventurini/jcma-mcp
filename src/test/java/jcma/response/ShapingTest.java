@@ -67,6 +67,22 @@ class ShapingTest {
     }
 
     @Test
+    void syntheticSymbolIsLabelledSyntheticNamingItsInducingAnnotation() {
+        // A synthetic getter node: SYNTHETIC flag, a real file + field-anchored range, and an encoded
+        // signature. The response must always surface the marker (plan §Surfacing).
+        String encoded = jcma.index.SyntheticSymbol.encode(
+                "long lombokfix.Order.getId()", "Data", "field 'id'");
+        Symbol s = new Symbol("lombokfix/Order#getId().", SymbolKind.METHOD, Symbol.SYNTHETIC,
+                "lombokfix/Order#", 0, new Range(5, 5, 5, 20), "getId", encoded);
+        String r = Shaping.symbol(s, Path.of("src/lombokfix/Order.java")).render();
+        assertTrue(r.contains("synthetic"), "labelled synthetic: " + r);
+        assertTrue(r.contains("@Data"), "names the inducing annotation: " + r);
+        assertTrue(r.contains("field 'id'"), "names the anchor: " + r);
+        assertFalse(r.contains("␟"), "the encoded sentinel never leaks: " + r);
+        assertFalse(r.contains("~"), "never confused with the phantom marker: " + r);
+    }
+
+    @Test
     void referenceGroupRendersEnclosingSignatureCountAndPerRefSnippet() {
         Ref a = new Ref(1, Path.of("src/A.java"), new Range(10, 5, 10, 8), "foo();");
         Ref b = new Ref(1, Path.of("src/A.java"), new Range(20, 5, 20, 8), "foo();");

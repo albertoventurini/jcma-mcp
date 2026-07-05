@@ -7,7 +7,10 @@ import com.github.javaparser.ParserConfiguration.LanguageLevel;
 import com.github.javaparser.Processor;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
@@ -43,6 +46,8 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver;
 
+import jcma.synth.Signatures;
+import jcma.synth.SyntheticMemberRegistry;
 import jcma.workspace.Workspace;
 
 import java.io.IOException;
@@ -104,7 +109,16 @@ public final class JavaParserEngine implements AnalysisEngine {
     private final ParserConfiguration sourceSolverConfig =
             new ParserConfiguration().setLanguageLevel(LanguageLevel.RAW);
 
+    /** The synthetic-member registry both parser configs augment through (default-on; {@code disabled()} = off). */
+    private final SyntheticMemberRegistry synthetics;
+
     public JavaParserEngine(Workspace workspace) {
+        this(workspace, SyntheticMemberRegistry.defaultRegistry());
+    }
+
+    /** As {@link #JavaParserEngine(Workspace)} but with an explicit synthetic registry (tests pass {@code disabled()}). */
+    public JavaParserEngine(Workspace workspace, SyntheticMemberRegistry synthetics) {
+        this.synthetics = synthetics;
         // JDK (kept first, mirroring the M0 spike order). Native-image serves reflection only for
         // build-time-registered classes, so under native-image we resolve the JDK from a host-derived
         // byte-parsed jar (Task-02b); on the JVM/dev path reflection is a known-good fallback (host
@@ -147,6 +161,9 @@ public final class JavaParserEngine implements AnalysisEngine {
         // `record`/`yield` as identifiers, which the newest grammar would misparse.
         int level = workspace.discoveredJavaLevel().orElse(Runtime.version().feature());
         this.resolvingLevel = levelFor(level);
+        // Augment the source-solver parses (the cross-file JavaParserTypeSolver): this is what makes a
+        // file *see* another file's generated members. Refresh-invariant like the config it rides on.
+        sourceSolverConfig.getProcessors().add(() -> new SyntheticAugmentation(synthetics));
         this.parser = buildParser();
     }
 
@@ -182,7 +199,12 @@ public final class JavaParserEngine implements AnalysisEngine {
             solver.add(jar);
         }
         this.typeSolver = solver; // retained for attempt()'s name-as-type fallback (same solver as above)
-        return new JavaParser(resolvingConfig(resolvingLevel, solver));
+        // Augment the file-under-analysis parse too, so a same-file use of a generated member (e.g.
+        // this.getX()) resolves. resolvingConfig's signature is pinned by a guard test — add the
+        // processor here rather than change it.
+        ParserConfiguration rc = resolvingConfig(resolvingLevel, solver);
+        rc.getProcessors().add(() -> new SyntheticAugmentation(synthetics));
+        return new JavaParser(rc);
     }
 
     /**
@@ -631,6 +653,10 @@ public final class JavaParserEngine implements AnalysisEngine {
 
     /** A resolved declaration → engine-neutral {@link ResolvedTarget} (fqn/signature/site/kind). */
     private ResolvedTarget describe(Object r) {
+        ResolvedTarget synthetic = syntheticTarget(r);
+        if (synthetic != null) {
+            return synthetic;
+        }
         Loc loc = locate(r);
         if (r instanceof ResolvedMethodLikeDeclaration m) {
             DeclKind kind = m instanceof ResolvedConstructorDeclaration ? DeclKind.CONSTRUCTOR : DeclKind.METHOD;
@@ -661,6 +687,82 @@ public final class JavaParserEngine implements AnalysisEngine {
         }
         String s = String.valueOf(r);
         return new ResolvedTarget(s, s, loc.file(), loc.line(), loc.col(), DeclKind.OTHER);
+    }
+
+    /**
+     * If {@code r} resolved to a member injected by {@link SyntheticAugmentation}, describe it as a
+     * <b>synthetic</b> target anchored on its nearest <em>real</em> ancestor type (the site the moniker
+     * bridge attributes to) plus the chain of synthetic enclosing types and the member's erased params —
+     * the facts {@link jcma.index.SyntheticMonikers} needs to reproduce the index-time moniker. Returns
+     * {@code null} for a normal (source/jar/JDK) declaration, so {@code describe()} falls through to its
+     * existing path — additive, zero regression.
+     */
+    private ResolvedTarget syntheticTarget(Object r) {
+        if (!(r instanceof AssociableToAST associable)) {
+            return null;
+        }
+        Node node = associable.toAst().orElse(null);
+        if (node == null || !isSynthetic(node)) {
+            return null;
+        }
+        DeclKind kind;
+        String name;
+        List<String> params = List.of();
+        if (node instanceof MethodDeclaration md) {
+            kind = DeclKind.METHOD;
+            name = md.getNameAsString();
+            params = erasedParams(md.getParameters());
+        } else if (node instanceof ConstructorDeclaration cd) {
+            kind = DeclKind.CONSTRUCTOR;
+            name = cd.getNameAsString();
+            params = erasedParams(cd.getParameters());
+        } else if (node instanceof VariableDeclarator vd) {
+            kind = DeclKind.FIELD;
+            name = vd.getNameAsString();
+        } else if (node instanceof FieldDeclaration fd) {
+            kind = DeclKind.FIELD;
+            name = fd.getVariable(0).getNameAsString();
+        } else if (node instanceof TypeDeclaration<?> td) {
+            kind = DeclKind.CLASS;
+            name = td.getNameAsString();
+        } else {
+            return null;
+        }
+        // Walk to the nearest REAL ancestor type, recording the synthetic types passed through (a builder
+        // chain). findAncestor never returns the node itself, so a synthetic TYPE node contributes its own
+        // name via `name`, not via the path.
+        List<String> synthPath = new ArrayList<>();
+        TypeDeclaration<?> owner = node.findAncestor(TypeDeclaration.class).orElse(null);
+        while (owner != null && isSynthetic(owner)) {
+            synthPath.add(0, owner.getNameAsString());
+            owner = owner.findAncestor(TypeDeclaration.class).orElse(null);
+        }
+        if (owner == null) {
+            return null;
+        }
+        Loc site = locateNode(owner);
+        if (site.file() == null) {
+            return null;
+        }
+        return new ResolvedTarget(name, name, site.file(), site.line(), site.col(), kind,
+                new ResolvedTarget.Synthetic(synthPath, name, params));
+    }
+
+    /** True if {@code node} (or its parent — a field's {@code toAst()} may be the VariableDeclarator) is injected. */
+    private static boolean isSynthetic(Node node) {
+        if (node.containsData(SyntheticAugmentation.SYNTHETIC)) {
+            return true;
+        }
+        return node.getParentNode().map(p -> p.containsData(SyntheticAugmentation.SYNTHETIC)).orElse(false);
+    }
+
+    /** Generics-erased textual parameter types of an injected member (the moniker key). */
+    private static List<String> erasedParams(List<Parameter> parameters) {
+        List<String> out = new ArrayList<>(parameters.size());
+        for (Parameter p : parameters) {
+            out.add(Signatures.eraseGenerics(p.getType().asString()));
+        }
+        return out;
     }
 
     private static DeclKind typeKind(ResolvedTypeDeclaration t) {
@@ -773,11 +875,13 @@ public final class JavaParserEngine implements AnalysisEngine {
     }
 
     private Loc locate(Object resolved) {
+        Node n = resolved instanceof AssociableToAST a ? a.toAst().orElse(null) : null;
+        return n == null ? Loc.EXTERNAL : locateNode(n);
+    }
+
+    /** The source site of an AST {@code node} (its file + range begin), or {@link Loc#EXTERNAL} on failure. */
+    private static Loc locateNode(Node n) {
         try {
-            Node n = resolved instanceof AssociableToAST a ? a.toAst().orElse(null) : null;
-            if (n == null) {
-                return Loc.EXTERNAL;
-            }
             Path file = n.findCompilationUnit()
                     .flatMap(CompilationUnit::getStorage)
                     .map(CompilationUnit.Storage::getPath)
