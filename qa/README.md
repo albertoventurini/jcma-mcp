@@ -1,7 +1,8 @@
 # jcma dependency-resolution QA harness
 
 A committed, repeatable harness that measures **jcma's accuracy and performance** at resolving each
-type's dependencies, on **any compilable Maven Java repo** — against a `javac` AST oracle. It exists
+type's dependencies, on **any compilable Java repo** (Maven or Gradle, single- or multi-module) —
+against a `javac` AST oracle. It exists
 to answer "how good is jcma's source-level resolution on a repo it has never seen?" with numbers, not
 vibes, and to let that check be re-run as jcma evolves.
 
@@ -29,7 +30,7 @@ type) does not, so it is reported as a separate **out-of-contract** category, no
 headline recall.
 
 - **Oracle** (`qa/oracle/Oracle.java`): full `javac` `JavacTask.parse() + analyze()` over all sources
-  with the project's Maven classpath, then a `TreePathScanner` emits the truth set. This is the
+  with the project's build classpath (Maven or Gradle), then a `TreePathScanner` emits the truth set. This is the
   apples-to-apples reference for jcma's own source-level resolver.
 - **jcma** (`jcma resolve-file <file>`): runs the *same* per-node JavaParserSymbolSolver resolve a real
   `find_references` uses, but over **every** type mention in the file (exhaustive selection, identical
@@ -43,7 +44,7 @@ correctness signal) vs **external** (JDK/library — classpath-dependent, report
 
 ```sh
 ./gradlew nativeCompile                       # build the jcma binary the harness drives
-qa/scripts/qa-deps-accuracy.sh <repo-path>    # e.g. ~/Work/tiko-trust-rule-engine
+qa/scripts/qa-deps-accuracy.sh <repo-path>    # any compilable Maven or Gradle Java repo
 ```
 
 Outputs (under `qa/out/`, `<repo>` = the repo's directory name):
@@ -78,9 +79,11 @@ jcma miss / real jcma extra / oracle artifact / classpath gap / inferred-only).
 
 ## Scope / follow-ups
 
-- **Maven only** in this first cut (resolves the classpath jcma persisted at index time). Gradle is a
-  noted follow-up (jcma already discovers Gradle classpaths; the script's source-root + classpath
-  wiring would need the Gradle equivalents).
+- **Maven and Gradle, single- or multi-module.** The runner reads the exact source roots jcma
+  persisted at index time (`<indexDir>/source-roots.txt`) and the classpath it resolved
+  (`classpath.txt`), so the oracle and the per-file resolve loop drive the identical file set jcma
+  indexed — no hardcoded `src/main/java` guess. (An older binary that predates `source-roots.txt`
+  falls back to the standard `src/main/java` + `src/test/java` layout.)
 - The per-file `resolve-file` invocation pays a cold engine + jar-solver start each call; the harness
   reports that per-file latency. A warm session (one process) would amortise it — out of scope here,
   where one-shot per-file keeps the harness simple and the timing per-type honest.

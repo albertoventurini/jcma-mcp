@@ -314,8 +314,9 @@ public final class Oracle {
         @Override
         public Void visitMemberSelect(MemberSelectTree node, Void p) {
             // A class literal `Foo.class` / `Outer.Inner.class` is a type mention — the selected
-            // expression resolves to the type. (jcma's ClassOrInterfaceType scan catches it; e.g.
-            // MapStruct's @SubclassMapping(source = FooJpa.class) references FooJpa.)
+            // expression resolves to the type. (jcma's ClassOrInterfaceType scan catches it; e.g. a
+            // class literal in an annotation value, `@SomeAnnotation(target = SomeType.class)`,
+            // references SomeType.)
             if (node.getIdentifier().contentEquals("class")) {
                 collectType(node.getExpression(), owner());
             }

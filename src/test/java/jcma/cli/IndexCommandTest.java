@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 import jcma.workspace.IndexLayout;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,26 @@ class IndexCommandTest {
     }
 
     @Test
+    void indexPersistsDiscoveredSourceRoots(@TempDir Path repo, @TempDir Path indexDir) throws IOException {
+        // The runner reads the roots jcma actually indexed (not a hardcoded src/main+src/test guess), so
+        // the oracle and jcma see the identical file set on Gradle / multi-module repos. ws-with-tests has
+        // a MAIN root (src/main/java) and a TEST root (src/test/java) — both must appear, one abs dir/line.
+        copyTree(ENGINE.resolve("ws-with-tests"), repo);
+        Run idx = dispatch("index", "-C", repo.toString(), indexDir.toString());
+        assertEquals(0, idx.exit(), "index should exit 0: " + idx.out() + idx.err());
+
+        Path srcRoots = indexDir.resolve("source-roots.txt");
+        assertTrue(Files.isRegularFile(srcRoots),
+                "index persists source-roots.txt next to classpath.txt: " + srcRoots);
+        List<Path> roots = Files.readAllLines(srcRoots).stream()
+                .filter(l -> !l.isBlank()).map(IndexCommandTest::realOrRaw).toList();
+        Path mainRoot = repo.resolve("src/main/java").toRealPath();
+        Path testRoot = repo.resolve("src/test/java").toRealPath();
+        assertTrue(roots.contains(mainRoot), "MAIN root listed as an absolute dir: " + roots);
+        assertTrue(roots.contains(testRoot), "TEST root listed as an absolute dir: " + roots);
+    }
+
+    @Test
     void adHocLayoutFallsBackToAllMain(@TempDir Path repo, @TempDir Path indexDir) throws IOException {
         // ws-adhoc has a loose Loose.java with no pom and no standard layout → repo-root, all MAIN.
         copyTree(ENGINE.resolve("ws-adhoc"), repo);
@@ -128,6 +149,16 @@ class IndexCommandTest {
     void usageWhenTooManyArgs() {
         // index now takes at most [indexDir]; a second positional is a usage error.
         assertEquals(2, dispatch("index", "a", "b").exit());
+    }
+
+    /** Canonicalize a persisted root for comparison; fall back to the raw path if it no longer exists. */
+    private static Path realOrRaw(String line) {
+        Path p = Path.of(line);
+        try {
+            return p.toRealPath();
+        } catch (IOException e) {
+            return p;
+        }
     }
 
     private static void copyTree(Path src, Path dst) throws IOException {

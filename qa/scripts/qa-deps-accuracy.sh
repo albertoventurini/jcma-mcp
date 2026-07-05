@@ -2,13 +2,15 @@
 #
 # qa-deps-accuracy.sh <repo-path>
 #
-# Measure jcma's dependency-resolution accuracy + performance on any compilable Maven Java repo,
-# against a javac AST oracle. For every declared type it compares two relations — supertypes
-# (extends/implements) and outgoing type references — resolved by `jcma resolve-file` vs the oracle,
-# and writes a markdown report + a per-type diff TSV under qa/out/.
+# Measure jcma's dependency-resolution accuracy + performance on any compilable Java repo (Maven or
+# Gradle, single- or multi-module), against a javac AST oracle. For every declared type it compares two
+# relations — supertypes (extends/implements) and outgoing type references — resolved by
+# `jcma resolve-file` vs the oracle, and writes a markdown report + a per-type diff TSV under qa/out/.
 #
 # Idempotent and deterministic: a fresh temp XDG_CACHE_HOME per run (no live-server index-lock
-# conflict), re-running yields identical results. First cut targets Maven; Gradle is a follow-up.
+# conflict), re-running yields identical results. The oracle + resolve loop run over the exact source
+# roots jcma persisted at index time (<indexDir>/source-roots.txt), so Gradle and multi-module repos
+# resolve the identical file set jcma indexed.
 #
 # Env: JCMA_BINARY (default: build/native/nativeCompile/jcma). Needs `javac`/`java` 25+ and `mvn`
 # only transitively (jcma resolves + persists the classpath at index time; the oracle reuses it).
@@ -32,16 +34,6 @@ if [[ ! -x "$JCMA_BINARY" ]]; then
   exit 1
 fi
 
-# --- source roots (main + test) ---------------------------------------------------------------
-ROOTS=()
-for r in src/main/java src/test/java; do
-  [[ -d "$REPO/$r" ]] && ROOTS+=("$REPO/$r")
-done
-if [[ ${#ROOTS[@]} -eq 0 ]]; then
-  echo "qa: no src/main/java or src/test/java under $REPO" >&2
-  exit 1
-fi
-
 WORK="$(mktemp -d "/tmp/qa-${NAME}.XXXXXX")"
 export XDG_CACHE_HOME="$WORK/cache"
 trap 'rm -rf "$WORK"' EXIT
@@ -53,7 +45,7 @@ PERF="$WORK/perf.properties"
 REPORT="$QA_OUT/$NAME-report.md"
 DIFFS="$QA_OUT/$NAME-diffs.tsv"
 
-echo "qa: repo=$REPO  binary=$JCMA_BINARY  roots=${ROOTS[*]}"
+echo "qa: repo=$REPO  binary=$JCMA_BINARY"
 
 # --- 1. cold index (this is where jcma's resolution-time classpath + symbols are produced) -----
 echo "qa: [1/5] indexing (cold) …"
@@ -64,6 +56,27 @@ echo "$INDEX_OUT" | sed 's/^/    /'
 INDEX_WALL=$(awk "BEGIN{printf \"%.2f\", $INDEX_T1-$INDEX_T0}")
 IDX="$(ls -d "$XDG_CACHE_HOME"/jcma/index/* | head -1)"
 CLASSPATH="$(cat "$IDX/classpath.txt" 2>/dev/null || echo "")"
+
+# --- source roots: use the exact roots jcma indexed (Gradle + multi-module parity) -------------
+# jcma persists them at index time; reading them (not a hardcoded src/main+src/test guess) makes the
+# oracle + resolve loop below drive the identical file set jcma saw. Fall back to the standard layout
+# for an older binary that doesn't write the file.
+ROOTS=()
+if [[ -s "$IDX/source-roots.txt" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" && -d "$line" ]] && ROOTS+=("$line")
+  done < "$IDX/source-roots.txt"
+fi
+if [[ ${#ROOTS[@]} -eq 0 ]]; then
+  for r in src/main/java src/test/java; do
+    [[ -d "$REPO/$r" ]] && ROOTS+=("$REPO/$r")
+  done
+fi
+if [[ ${#ROOTS[@]} -eq 0 ]]; then
+  echo "qa: no source roots (jcma's source-roots.txt empty and no src/main|test/java under $REPO)" >&2
+  exit 1
+fi
+echo "qa: source roots (${#ROOTS[@]}): ${ROOTS[*]}"
 
 # Parse jcma's own reported numbers (LC_ALL=C → "12,485 LOC in 0.37s", "… 1438 symbols, …").
 SYMBOLS=$(sed -n 's/.*, \([0-9,]*\) symbols.*/\1/p' <<<"$INDEX_OUT" | tr -d ',')

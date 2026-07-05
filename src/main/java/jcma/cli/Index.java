@@ -30,6 +30,23 @@ final class Index {
 
     private Index() {}
 
+    /** Write each root's absolute directory to {@code cache}, one per line (best-effort). */
+    private static void writeSourceRootsCache(Path cache, List<SourceRoot> roots) {
+        try {
+            Path parent = cache.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (SourceRoot root : roots) {
+                sb.append(root.dir().toAbsolutePath().normalize()).append('\n');
+            }
+            Files.writeString(cache, sb.toString());
+        } catch (java.io.IOException ignore) {
+            // best-effort: the index still built; a consumer just falls back to its own root discovery
+        }
+    }
+
     static int run(Path cwd, String[] args, PrintStream out, PrintStream err) {
         if (args.length > 2) {
             err.println("jcma: usage: jcma index [indexDir]");
@@ -65,6 +82,11 @@ final class Index {
                     facts.javaLevel().isPresent() ? Integer.toString(facts.javaLevel().getAsInt())
                             : "(none declared; engine uses runtime JDK)",
                     IndexLayout.languageLevelCache(indexDir));
+            // Persist the exact roots we index (MAIN+TEST) so external consumers — the QA harness's
+            // javac oracle + per-file resolve loop — drive the identical file set on Gradle/multi-module
+            // layouts, instead of re-deriving root discovery. Best-effort, like the classpath cache.
+            writeSourceRootsCache(IndexLayout.sourceRootsCache(indexDir), roots);
+            out.printf("source roots: %d → %s%n", roots.size(), IndexLayout.sourceRootsCache(indexDir));
             Reconciler.ReindexStats stats;
             try (LsmStore store = LsmStore.open(indexDir, CompactionPolicy.manual(), metrics)) {
                 stats = new Reconciler(new Indexer(metrics), metrics).reindex(repo, roots, store, indexDir);

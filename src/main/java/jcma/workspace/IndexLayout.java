@@ -27,6 +27,9 @@ public final class IndexLayout {
     /** The discovered source Java-level cache file under an index dir; see {@link #languageLevelCache}. */
     public static final String LANGUAGE_LEVEL_CACHE = "java-level.txt";
 
+    /** The discovered source-roots cache file under an index dir; see {@link #sourceRootsCache}. */
+    public static final String SOURCE_ROOTS_CACHE = "source-roots.txt";
+
     /** {@code ${XDG_CACHE_HOME:-$HOME/.cache}/jcma} — the shared root for all jcma cache artifacts. */
     public static Path cacheRoot() {
         String xdg = System.getenv("XDG_CACHE_HOME");
@@ -67,6 +70,18 @@ public final class IndexLayout {
      */
     public static Path languageLevelCache(Path indexDir) {
         return indexDir.resolve(LANGUAGE_LEVEL_CACHE);
+    }
+
+    /**
+     * The discovered source-roots cache for an index: {@code <indexDir>/source-roots.txt}, one absolute
+     * source-root directory per line (both MAIN and TEST roots, in discovery order). {@code jcma index}
+     * writes the exact roots it indexed, so an external consumer (the QA harness's javac oracle and
+     * per-file resolve loop) can drive the *identical* file set jcma saw — matching Gradle and
+     * multi-module layouts without re-deriving the root discovery. Lives under the index dir like the
+     * other per-index segments — never in the repo tree.
+     */
+    public static Path sourceRootsCache(Path indexDir) {
+        return indexDir.resolve(SOURCE_ROOTS_CACHE);
     }
 
     /**
