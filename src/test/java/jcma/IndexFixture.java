@@ -30,6 +30,19 @@ public final class IndexFixture {
 
     /** Cold/warm full index of {@code repo} into {@code indexDir}; mirrors {@code Index.run}'s core. */
     public static void build(Path repo, Path indexDir) {
+        build(repo, indexDir, new Indexer(Metrics.noop()));
+    }
+
+    /**
+     * As {@link #build(Path, Path)}, but with an explicit synthetic-member registry — so a test can
+     * index with a custom {@link jcma.synth.SyntheticMemberProvider} (the SPI's end-to-end path) or
+     * with {@link jcma.synth.SyntheticMemberRegistry#disabled()} (the deactivation path).
+     */
+    public static void build(Path repo, Path indexDir, jcma.synth.SyntheticMemberRegistry synthetics) {
+        build(repo, indexDir, new Indexer(Metrics.noop(), synthetics));
+    }
+
+    private static void build(Path repo, Path indexDir, Indexer indexer) {
         List<SourceRoot> roots = new ArrayList<>();
         for (SourceRoot root : Workspace.discoverSourceSets(repo)) {
             if (Files.isDirectory(root.dir())) {
@@ -41,7 +54,7 @@ public final class IndexFixture {
         }
         Metrics metrics = Metrics.noop();
         try (LsmStore store = LsmStore.open(indexDir, CompactionPolicy.manual(), metrics)) {
-            new Reconciler(new Indexer(metrics), metrics).reindex(repo, roots, store, indexDir);
+            new Reconciler(indexer, metrics).reindex(repo, roots, store, indexDir);
         } catch (Exception e) {
             throw new RuntimeException("IndexFixture.build failed for " + repo, e);
         }

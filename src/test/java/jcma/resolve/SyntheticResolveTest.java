@@ -4,12 +4,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jcma.IndexFixture;
+import jcma.engine.AnalysisEngine;
+import jcma.engine.JavaParserEngine;
 import jcma.engine.Position;
+import jcma.index.CompactionPolicy;
+import jcma.index.LsmStore;
 import jcma.index.Symbol;
 import jcma.index.SyntheticSymbol;
+import jcma.index.UsageNameIndex;
+import jcma.index.UsageNameIndexer;
 import jcma.obs.Metrics;
+import jcma.synth.SyntheticMemberRegistry;
+import jcma.workspace.FileTable;
 import jcma.workspace.Workspace;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -39,6 +48,46 @@ class SyntheticResolveTest {
                 .filter(s -> moniker.equals(s.moniker()))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("synthetic " + moniker + " not indexed"));
+    }
+
+    /**
+     * A resolver whose engine has synthesis <b>off</b> ({@link SyntheticMemberRegistry#disabled()})
+     * behaves as it did before the feature — a resolver-side deactivation switch, symmetric with the
+     * index-side {@code SyntheticIndexTest.disabledRegistrySynthesizesNothing}. The store is still built
+     * default-on, so {@code A#getValue().} <em>is</em> an indexed node; but with the augmentation
+     * injecting nothing, JavaSymbolSolver cannot bind {@code new A().getValue()}, so it produces
+     * <b>zero</b> confirmed references. This is the guard that the confirmed edge in the payoff test is
+     * the augmentation's doing and nothing else. The call is not lost either: it surfaces in the
+     * unconfirmed tail (name-matched, resolution-failed), exactly as a pre-feature miss would.
+     */
+    @Test
+    void withSynthesisOffTheEngineConfirmsNoSyntheticReference(@TempDir Path indexDir) throws Exception {
+        IndexFixture.build(RESOLVE, indexDir); // default-on index: the synthetic getValue() IS a node
+        Workspace ws = Workspace.ofSourceRoot(RESOLVE);
+        AnalysisEngine off = new JavaParserEngine(ws, SyntheticMemberRegistry.disabled());
+        try (EdgeResolver resolver = openWith(indexDir, ws, off)) {
+            Symbol getValue = declaration(resolver, "getValue", GET_VALUE);
+            assertTrue(getValue.isSynthetic(), "the target node is still the indexed synthetic getter");
+
+            References refs = resolver.findReferences(getValue);
+
+            assertEquals(0, refs.totalRefs(),
+                    "synthesis off → new A().getValue() does not bind, so no confirmed reference");
+            assertTrue(refs.groups().isEmpty(), "and therefore no confirmed group");
+            assertTrue(refs.unconfirmed().stream().anyMatch(u -> u.file().toString().endsWith("B.java")),
+                    "B's getValue() call is reported as an unconfirmed candidate, never silently dropped");
+        }
+    }
+
+    /** An {@link EdgeResolver} over {@code indexDir} driven by an explicit {@code engine} (the {@link
+     * EdgeResolver#over} seam) — the way a test injects a synthesis-off or custom-provider engine. */
+    private static EdgeResolver openWith(Path indexDir, Workspace ws, AnalysisEngine engine) throws Exception {
+        LsmStore store = LsmStore.open(indexDir, CompactionPolicy.manual(), Metrics.create());
+        Path usagePath = indexDir.resolve(UsageNameIndexer.FILE_NAME);
+        UsageNameIndex usageIndex = Files.exists(usagePath) ? UsageNameIndex.load(usagePath) : null;
+        FileTable fileTable = FileTable.load(indexDir);
+        Path repoRoot = ws.projectRoot().toAbsolutePath().normalize();
+        return EdgeResolver.over(store, usageIndex, fileTable, engine, repoRoot, Metrics.create());
     }
 
     @Test
