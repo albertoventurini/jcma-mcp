@@ -30,6 +30,17 @@ public interface AnalysisEngine {
     Optional<ResolvedType> resolveType(ParsedUnit unit, Position pos);
 
     /**
+     * Go-to-def for a use-site that resolves to a <b>synthetic</b> (code-generated) member: the {@link
+     * ResolvedTarget} whose moniker bridge lands on the index-time node (a getter → its inducing field's
+     * range). Empty for a normal declaration — the caller then falls through to its
+     * {@link #resolveMethodCall}/{@link #resolveType} path, so this is purely additive and non-synthetic
+     * go-to-def is unchanged. The default returns empty (an engine that mints no synthetic members).
+     */
+    default Optional<ResolvedTarget> resolveDefinitionTarget(ParsedUnit unit, Position pos) {
+        return Optional.empty();
+    }
+
+    /**
      * Resolve the <b>value-name</b> use-sites in {@code unit} whose simple name equals {@code
      * simpleName} — the per-(file,name) Tier-2 unit (Option A name-scoping). Value-name resolution
      * (calls, name/field reads, method refs, instantiations) is the cubic-cost class (JavaParser

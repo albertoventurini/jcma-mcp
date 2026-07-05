@@ -286,6 +286,27 @@ public final class JavaParserEngine implements AnalysisEngine {
     }
 
     @Override
+    public Optional<ResolvedTarget> resolveDefinitionTarget(ParsedUnit unit, Position pos) {
+        // Go-to-def, synthetic-only: resolve the enclosing method-like call and surface a target ONLY
+        // when it bound to an injected synthetic member. syntheticTarget() returns null for a normal
+        // decl, so a non-synthetic hit yields empty and EdgeResolver falls through to its stock path —
+        // zero regression to ordinary go-to-def.
+        Node node = smallestEnclosing(unit, pos, MethodCallExpr.class, ObjectCreationExpr.class);
+        if (node == null) {
+            return Optional.empty();
+        }
+        try {
+            ResolvedMethodLikeDeclaration d = node instanceof MethodCallExpr m
+                    ? m.resolve()
+                    : ((ObjectCreationExpr) node).resolve();
+            return Optional.ofNullable(syntheticTarget(d));
+        } catch (Throwable t) {
+            if (DEBUG) t.printStackTrace();
+            return Optional.empty();
+        }
+    }
+
+    @Override
     public Optional<ResolvedType> resolveType(ParsedUnit unit, Position pos) {
         ClassOrInterfaceType type = (ClassOrInterfaceType)
                 smallestEnclosing(unit, pos, ClassOrInterfaceType.class);

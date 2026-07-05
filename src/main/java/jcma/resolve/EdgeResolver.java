@@ -849,6 +849,19 @@ public final class EdgeResolver implements AutoCloseable {
     public Optional<Definition> findDefinitionAt(Path file, Position pos) {
         try {
             ParsedUnit unit = engine.parse(file);
+            // A synthetic (code-generated) member has no source body, so go-to-def lands on the index
+            // node the member was minted from (a getter → its inducing field's range). Try this FIRST:
+            // the engine surfaces a target only for a synthetic hit, and its moniker bridge is what makes
+            // the store lookup land on that node. A null store node (shouldn't happen for an indexed
+            // synthetic) degrades to the stock path below rather than NPEing.
+            Optional<ResolvedTarget> synth = engine.resolveDefinitionTarget(unit, pos);
+            if (synth.isPresent()) {
+                String moniker = targetMoniker(synth.get());
+                Symbol sym = moniker == null ? null : symbolByMoniker.get(moniker);
+                if (sym != null) {
+                    return Optional.of(findDefinition(sym));
+                }
+            }
             Optional<ResolvedRef> ref = engine.resolveMethodCall(unit, pos);
             if (ref.isPresent()) {
                 ResolvedRef r = ref.get();
