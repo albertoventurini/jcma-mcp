@@ -597,6 +597,106 @@ public final class JavaParserEngine implements AnalysisEngine {
         return new ArrayList<>(out);
     }
 
+    /**
+     * Whole-file <em>member</em>-dependency extraction behind the QA {@code resolve-file} surface: every
+     * method invocation ({@code foo.bar()}, {@code bar()}, {@code super.m()}) and the member side of every
+     * method reference ({@code Type::method}) in {@code unit}, each resolved through the <em>same</em>
+     * committed-role resolve a real {@code find_references} uses ({@link #resolveCommitted}) and projected
+     * to an erased {@code declTypeFqn#name(erasedParams)} descriptor, attributed to its immediately
+     * enclosing declared type.
+     *
+     * <p>This is purely additive to the type axis ({@link #resolveFileDependencies}) — it touches no
+     * shared primitive: it only <em>reads</em> {@code resolveCommitted}/{@code Occurrences} and builds the
+     * descriptor in the new {@link #memberDescriptor} helper. Constructors are out of scope (Task 2): a
+     * {@code Type::new} reference and any resolution to a {@code ResolvedConstructorDeclaration} are
+     * skipped (never emitted), mirroring the oracle's {@code ElementKind.METHOD}-only filter. Rows are
+     * deduped per {@code (relation, owner, descriptor)}. An unresolved use-site safe-degrades to a
+     * {@code resolved=false} entry keyed by the use-site's simple name (never a guessed descriptor).
+     */
+    public List<MemberDependency> resolveFileMemberDependencies(ParsedUnit unit) {
+        Set<MemberDependency> out = new LinkedHashSet<>();
+        for (Occurrences.Occ o : Occurrences.scan(unit.cu())) {
+            if (o.kind() != OccurrenceKind.CALL && o.kind() != OccurrenceKind.METHOD_REF) {
+                continue;
+            }
+            if (o.kind() == OccurrenceKind.METHOD_REF && "new".equals(o.targetName())) {
+                continue; // a constructor reference Type::new — Task 2, skipped on both sides
+            }
+            String owner = enclosingTypeFqn(o.node());
+            if (owner == null) {
+                continue; // a local/anonymous type's use-site has no canonical owner — skip (oracle does too)
+            }
+            MemberDependency dep = resolveMember(o, owner);
+            if (dep != null) {
+                out.add(dep);
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * Resolve one {@code CALL}/{@code METHOD_REF} use-site to its member descriptor, guarded down to
+     * {@link Throwable} (safe-degrade — never a wrong answer). Returns {@code null} when the resolution
+     * binds a constructor (Task 2, skipped entirely); a {@code resolved=false} entry when it misses.
+     */
+    private MemberDependency resolveMember(Occurrences.Occ o, String owner) {
+        try {
+            Object d = resolveCommitted(o);
+            if (d instanceof ResolvedConstructorDeclaration) {
+                return null; // constructor — out of scope for Task 1 (never emitted, like the oracle)
+            }
+            if (d instanceof ResolvedMethodDeclaration rm) {
+                return new MemberDependency(MemberDependency.MEMBERREF, owner, memberDescriptor(rm), true);
+            }
+            // A method-like use-site that resolved to neither a method nor a constructor: degrade.
+            return new MemberDependency(MemberDependency.MEMBERREF, owner, o.targetName(), false);
+        } catch (Throwable t) {
+            if (DEBUG) {
+                t.printStackTrace();
+            }
+            return new MemberDependency(MemberDependency.MEMBERREF, owner, o.targetName(), false);
+        }
+    }
+
+    /**
+     * The canonical member descriptor {@code declTypeFqn#name(erasedParam,…)} of a resolved method — the
+     * byte-identity contract shared with the javac oracle. The declaring type is the type that declares
+     * the method ({@code rm.declaringType()}, an inherited call's declaring supertype), and the params are
+     * read from the <em>declaration</em> (not call-site-inferred), each erased via {@link #erasedParam}.
+     */
+    private String memberDescriptor(ResolvedMethodDeclaration rm) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(rm.declaringType().getQualifiedName()).append('#').append(rm.getName()).append('(');
+        for (int i = 0; i < rm.getNumberOfParams(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(erasedParam(rm.getParam(i).getType()));
+        }
+        return sb.append(')').toString();
+    }
+
+    /**
+     * Render one resolved parameter type as its erasure, matching {@code Types.erasure} on the oracle side:
+     * primitive/{@code void} → its keyword; array → {@code <erased component>[]} (varargs {@code T...} is
+     * already an array type, so no special-casing); reference type → its raw canonical FQN with no type
+     * arguments (dotted nested names {@code Outer.Inner}); type variable → the erasure of its leftmost
+     * bound ({@code <T extends Number>} → {@code java.lang.Number}; unbounded → {@code java.lang.Object}).
+     */
+    private String erasedParam(com.github.javaparser.resolution.types.ResolvedType t) {
+        if (t.isArray()) {
+            return erasedParam(t.asArrayType().getComponentType()) + "[]";
+        }
+        if (t.isTypeVariable()) {
+            var bounds = t.asTypeVariable().asTypeParameter().getBounds();
+            return bounds.isEmpty() ? "java.lang.Object" : erasedParam(bounds.get(0).getType());
+        }
+        if (t.isReferenceType()) {
+            return t.asReferenceType().getQualifiedName(); // raw FQN, no type args
+        }
+        return t.describe(); // primitive / void
+    }
+
     /** The canonical FQN of the nearest enclosing declared type of {@code node}, or {@code null}. */
     private static String enclosingTypeFqn(Node node) {
         TypeDeclaration<?> td = node.findAncestor(TypeDeclaration.class).orElse(null);

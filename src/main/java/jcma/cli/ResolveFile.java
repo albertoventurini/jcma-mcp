@@ -1,6 +1,7 @@
 package jcma.cli;
 
 import jcma.engine.JavaParserEngine;
+import jcma.engine.MemberDependency;
 import jcma.engine.ParsedUnit;
 import jcma.engine.TypeDependency;
 import jcma.workspace.IndexLayout;
@@ -49,6 +50,18 @@ final class ResolveFile {
                 // comparator ignores UNRESOLVED rows when scoring.
                 String relation = d.resolved() ? d.relation() : "UNRESOLVED";
                 out.println(relation + "\t" + d.ownerFqn() + "\t" + d.target());
+            }
+
+            // The member axis (MEMBERREF): method calls + the member side of method references, printed
+            // the same way (RELATION-keyed TSV, UNRESOLVED on a safe-degraded miss). Additive to the type
+            // rows above; the oracle emits the same descriptor shape, so the two are diffed directly.
+            List<MemberDependency> members = new ArrayList<>(engine.resolveFileMemberDependencies(unit));
+            members.sort(Comparator.comparing(MemberDependency::relation)
+                    .thenComparing(MemberDependency::ownerFqn)
+                    .thenComparing(MemberDependency::descriptor));
+            for (MemberDependency m : members) {
+                String relation = m.resolved() ? m.relation() : "UNRESOLVED";
+                out.println(relation + "\t" + m.ownerFqn() + "\t" + m.descriptor());
             }
             return 0;
         } catch (Exception e) {

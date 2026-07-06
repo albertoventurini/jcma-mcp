@@ -9,6 +9,7 @@ import com.sun.source.tree.InstanceOfTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.NewArrayTree;
 import com.sun.source.tree.NewClassTree;
@@ -25,7 +26,15 @@ import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.Types;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
@@ -57,6 +66,7 @@ import java.util.stream.Stream;
  *   SUPERTYPE       &lt;ownerFqn&gt; &lt;depFqn&gt;   # a direct extends/implements target
  *   TYPEREF         &lt;ownerFqn&gt; &lt;depFqn&gt;   # a type written in source (jcma's navigation contract)
  *   TYPEREF_INFERRED &lt;ownerFqn&gt; &lt;depFqn&gt;  # a type only javac infers: `var` local / implicit lambda param
+ *   MEMBERREF       &lt;ownerFqn&gt; &lt;declType&gt;#name(erasedParams)  # a method call / method-reference member side
  * </pre>
  *
  * <p>A type mention is collected at the same syntactic positions jcma's occurrence scan covers —
@@ -73,10 +83,12 @@ import java.util.stream.Stream;
 public final class Oracle {
 
     private final Trees trees;
+    private final Types types;
     private final Set<String> rows = new TreeSet<>();
 
-    private Oracle(Trees trees) {
+    private Oracle(Trees trees, Types types) {
         this.trees = trees;
+        this.types = types;
     }
 
     public static void main(String[] args) throws Exception {
@@ -115,7 +127,7 @@ public final class Oracle {
                 new PrintWriter(System.err), fm, diagnostic -> { /* swallow: partial resolution is fine */ },
                 options, null, units);
         Trees trees = Trees.instance(task);
-        Oracle oracle = new Oracle(trees);
+        Oracle oracle = new Oracle(trees, task.getTypes());
 
         Iterable<? extends CompilationUnitTree> parsed = task.parse();
         task.analyze();                    // attribute types so getElement resolves
@@ -136,6 +148,46 @@ public final class Oracle {
             return;                        // Object is universal noise; a self-edge is not a dependency
         }
         rows.add(relation + "\t" + owner + "\t" + dep);
+    }
+
+    /**
+     * The canonical member descriptor {@code declTypeFqn#name(erasedParam,…)} of a resolved method — the
+     * byte-identity contract shared with jcma. The declaring type is the method's enclosing type (an
+     * inherited call's declaring supertype); the params are the <em>declaration's</em> formal params
+     * (type variables intact), each erased via {@link #erasedParam}.
+     */
+    private String memberDescriptor(ExecutableElement m) {
+        Element owner = m.getEnclosingElement();
+        String declType = owner instanceof TypeElement te ? te.getQualifiedName().toString() : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(declType).append('#').append(m.getSimpleName()).append('(');
+        List<? extends VariableElement> params = m.getParameters();
+        for (int i = 0; i < params.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(erasedParam(params.get(i).asType()));
+        }
+        return sb.append(')').toString();
+    }
+
+    /**
+     * Erase one parameter type to match jcma's rendering exactly. {@link Types#erasure} drops type
+     * arguments and reduces a type variable to its leftmost bound's erasure ({@code <T extends Number>} →
+     * {@code java.lang.Number}; unbounded → {@code java.lang.Object}); a declared type then renders as its
+     * raw canonical FQN (dotted nested names {@code Outer.Inner}), an array as {@code <erased component>[]}
+     * (varargs {@code T...} is already an array type → no special-casing), a primitive as its keyword.
+     */
+    private String erasedParam(TypeMirror t) {
+        TypeMirror e = types.erasure(t);
+        if (e.getKind() == TypeKind.ARRAY) {
+            return erasedParam(((ArrayType) e).getComponentType()) + "[]";
+        }
+        if (e.getKind() == TypeKind.DECLARED) {
+            Element el = ((DeclaredType) e).asElement();
+            return el instanceof TypeElement te ? te.getQualifiedName().toString() : e.toString();
+        }
+        return e.toString(); // primitive / void
     }
 
     /** Walk one compilation unit, tracking the nearest enclosing named type as the attribution owner. */
@@ -304,11 +356,40 @@ public final class Oracle {
         }
 
         @Override
+        public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
+            // The member side of a call `foo.bar()` / `bar()` / `super.m()`: the resolved method, emitted
+            // as MEMBERREF declType#name(erasedParams). Constructors are out of scope (Task 2) — a `new`
+            // is a NewClassTree, not a MethodInvocationTree, and any non-METHOD element is dropped.
+            collectMember(getCurrentPath(), owner());
+            return super.visitMethodInvocation(node, p);
+        }
+
+        @Override
         public Void visitMemberReference(MemberReferenceTree node, Void p) {
             // A type method reference `Type::method` names Type. (An instance reference `expr::method`
             // has a value qualifier → not a TypeElement → harmlessly dropped by collectType.)
             collectType(node.getQualifierExpression(), owner());
+            // The member side of the reference: the resolved method (a `Type::new` constructor reference
+            // resolves to ElementKind.CONSTRUCTOR and is dropped — Task 2).
+            collectMember(getCurrentPath(), owner());
             return super.visitMemberReference(node, p);
+        }
+
+        /**
+         * Emit the {@code MEMBERREF declType#name(erasedParams)} of the method the use-site at
+         * {@code path} resolves to, attributed to {@code owner}. Only {@link ElementKind#METHOD} elements
+         * qualify — a constructor (Task 2) or an unresolved use-site contributes nothing (a safe-degraded
+         * miss, symmetric with jcma).
+         */
+        private void collectMember(TreePath path, String owner) {
+            if (owner == null || owner.isEmpty()) {
+                return;
+            }
+            Element el = trees.getElement(path);
+            if (el == null || el.getKind() != ElementKind.METHOD || !(el instanceof ExecutableElement m)) {
+                return;
+            }
+            emit("MEMBERREF", owner, memberDescriptor(m));
         }
 
         @Override

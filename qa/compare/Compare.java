@@ -10,6 +10,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * The accuracy comparator + markdown report for the jcma dependency-resolution QA harness. Run as a
@@ -77,8 +78,15 @@ public final class Compare {
         appendCoverage(md, oracleRows, jcmaRows, jcmaUnresolved, repoTypes);
 
         for (String relation : RELATIONS) {
-            appendRelation(md, diffs, relation, oracleRows, jcmaRows, repoTypes);
+            String title = relation.equals("SUPERTYPE")
+                    ? "Supertypes (extends/implements)" : "Outgoing type references";
+            // Type axis: the dependency IS the partitioned type (identity key) — unchanged behaviour.
+            appendRelation(md, diffs, relation, title, oracleRows, jcmaRows, repoTypes, Function.identity());
         }
+        // Member axis (MEMBERREF): the dependency is `Type#name(params)`, so intra/external partitions
+        // on the DECLARING type (the substring before `#`), not the whole descriptor.
+        appendRelation(md, diffs, "MEMBERREF", "Member references (calls + method refs)",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType);
 
         appendInferred(md, diffs, oracleRows, jcmaRows, repoTypes);
         appendPerf(md, perf);
@@ -113,25 +121,25 @@ public final class Compare {
         }
     }
 
-    private static void appendRelation(StringBuilder md, List<String> diffs, String relation,
-            List<String[]> oracleRows, List<String[]> jcmaRows, Set<String> repoTypes) {
+    private static void appendRelation(StringBuilder md, List<String> diffs, String relation, String title,
+            List<String[]> oracleRows, List<String[]> jcmaRows, Set<String> repoTypes,
+            Function<String, String> partitionKey) {
         Set<Edge> oracleAll = edges(oracleRows, relation);
         Set<Edge> jcmaAll = edges(jcmaRows, relation);
 
-        md.append("## ").append(relation.equals("SUPERTYPE") ? "Supertypes (extends/implements)"
-                : "Outgoing type references").append("\n\n");
+        md.append("## ").append(title).append("\n\n");
         md.append("| partition | oracle | jcma | matched | recall | precision |\n");
         md.append("|---|---|---|---|---|---|\n");
-        appendPartitionRow(md, "intra-repo", filter(oracleAll, repoTypes, true),
-                filter(jcmaAll, repoTypes, true));
-        appendPartitionRow(md, "external", filter(oracleAll, repoTypes, false),
-                filter(jcmaAll, repoTypes, false));
+        appendPartitionRow(md, "intra-repo", filter(oracleAll, repoTypes, true, partitionKey),
+                filter(jcmaAll, repoTypes, true, partitionKey));
+        appendPartitionRow(md, "external", filter(oracleAll, repoTypes, false, partitionKey),
+                filter(jcmaAll, repoTypes, false, partitionKey));
         appendPartitionRow(md, "all", oracleAll, jcmaAll);
         md.append("\n");
 
         // Macro (per-owner mean) for the headline intra-repo partition.
-        Set<Edge> oIntra = filter(oracleAll, repoTypes, true);
-        Set<Edge> jIntra = filter(jcmaAll, repoTypes, true);
+        Set<Edge> oIntra = filter(oracleAll, repoTypes, true, partitionKey);
+        Set<Edge> jIntra = filter(jcmaAll, repoTypes, true, partitionKey);
         double[] macro = macroAverages(oIntra, jIntra);
         md.append(String.format("Intra-repo **macro** (per-type mean): recall %.1f%%, precision %.1f%% "
                 + "over %d owner type(s).%n%n", macro[0] * 100, macro[1] * 100, (int) macro[2]));
@@ -152,8 +160,8 @@ public final class Compare {
             }
         }
         // External diffs to the diff file too (not headlined, but spot-checkable).
-        Set<Edge> oExt = filter(oracleAll, repoTypes, false);
-        Set<Edge> jExt = filter(jcmaAll, repoTypes, false);
+        Set<Edge> oExt = filter(oracleAll, repoTypes, false, partitionKey);
+        Set<Edge> jExt = filter(jcmaAll, repoTypes, false, partitionKey);
         for (Edge e : oExt) {
             if (!jExt.contains(e)) {
                 diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\texternal");
@@ -287,6 +295,10 @@ public final class Compare {
                 .append("resolve a real `find_references` uses, but over **every** type mention in the ")
                 .append("file (exhaustive selection, identical resolution), attributed to the enclosing ")
                 .append("type.\n");
+        md.append("- **Member references** (`MEMBERREF`): method calls and the member side of method ")
+                .append("references, as erased `declType#name(erasedParams)` descriptors (overloads stay ")
+                .append("distinct). Intra/external partitions on the **declaring type**. Constructors and ")
+                .append("field references are out of scope here (a later task).\n");
         md.append("- **Intra-repo** = the dependency is a repo-declared type; this is jcma's primary ")
                 .append("correctness signal. **External** resolution depends on classpath completeness ")
                 .append("and is reported separately.\n");
@@ -348,13 +360,30 @@ public final class Compare {
     }
 
     private static Set<Edge> filter(Set<Edge> edges, Set<String> repoTypes, boolean intra) {
+        return filter(edges, repoTypes, intra, Function.identity());
+    }
+
+    /**
+     * Partition {@code edges} into intra-repo vs external by whether the {@code partitionKey} of the dep
+     * is a repo-declared type. The type axis keys on the dep itself (identity); the member axis keys on
+     * the <em>declaring type</em> ({@link #declaringType}), since a member dep is {@code Type#name(params)}
+     * and the type is what {@code repo-types.txt} lists.
+     */
+    private static Set<Edge> filter(Set<Edge> edges, Set<String> repoTypes, boolean intra,
+            Function<String, String> partitionKey) {
         Set<Edge> out = new TreeSet<>(Comparator.comparing(Edge::owner).thenComparing(Edge::dep));
         for (Edge e : edges) {
-            if (repoTypes.contains(e.dep()) == intra) {
+            if (repoTypes.contains(partitionKey.apply(e.dep())) == intra) {
                 out.add(e);
             }
         }
         return out;
+    }
+
+    /** The declaring type of a member descriptor {@code Type#name(params)} — the substring before {@code #}. */
+    private static String declaringType(String dep) {
+        int hash = dep.indexOf('#');
+        return hash < 0 ? dep : dep.substring(0, hash);
     }
 
     private static Set<String> owners(List<String[]> rows) {
