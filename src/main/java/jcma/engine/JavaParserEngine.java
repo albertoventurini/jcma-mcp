@@ -561,6 +561,17 @@ public final class JavaParserEngine implements AnalysisEngine {
      * use-site's simple name (never a guessed FQN).
      */
     public List<TypeDependency> resolveFileDependencies(ParsedUnit unit) {
+        return resolveFileDependencies(unit, Long.MAX_VALUE);
+    }
+
+    /**
+     * As above, bounded by an absolute wall-clock {@code deadlineNanos} ({@link System#nanoTime} basis):
+     * the supertype pass always runs (bounded, one per declared type), then the type-mention loop stops
+     * once the deadline passes, returning what resolved so far — the same cooperative, single-threaded
+     * safe-degrade as {@link #resolveFileMemberDependencies(ParsedUnit, long)}. Pass {@link Long#MAX_VALUE}
+     * for the unbounded default (the product path).
+     */
+    public List<TypeDependency> resolveFileDependencies(ParsedUnit unit, long deadlineNanos) {
         // owner attribution for supertypes: resolveHierarchy reports the declaring type's name
         // position, so map each declared type's name position → its canonical FQN once.
         Map<Long, String> ownerByNamePos = new HashMap<>();
@@ -580,6 +591,9 @@ public final class JavaParserEngine implements AnalysisEngine {
             }
         }
         for (Occurrences.Occ o : Occurrences.scan(unit.cu())) {
+            if (System.nanoTime() >= deadlineNanos) {
+                break; // budget exhausted — safe-degrade the tail (partial result, never wrong)
+            }
             if (o.kind() != OccurrenceKind.TYPE_REF && o.kind() != OccurrenceKind.ANNOTATION) {
                 continue;
             }
@@ -599,28 +613,46 @@ public final class JavaParserEngine implements AnalysisEngine {
 
     /**
      * Whole-file <em>member</em>-dependency extraction behind the QA {@code resolve-file} surface: every
-     * method invocation ({@code foo.bar()}, {@code bar()}, {@code super.m()}) and the member side of every
-     * method reference ({@code Type::method}) in {@code unit}, each resolved through the <em>same</em>
-     * committed-role resolve a real {@code find_references} uses ({@link #resolveCommitted}) and projected
-     * to an erased {@code declTypeFqn#name(erasedParams)} descriptor, attributed to its immediately
-     * enclosing declared type.
+     * method invocation ({@code foo.bar()}, {@code bar()}, {@code super.m()}), the member side of every
+     * method reference ({@code Type::method}), every constructor use ({@code new X(..)}, {@code X::new}),
+     * and every field / enum-constant use ({@code obj.f}, {@code x}, {@code Type.CONST}) in {@code unit},
+     * each resolved through the <em>same</em> resolve a real {@code find_references} uses and projected to
+     * an erased descriptor, attributed to its immediately enclosing declared type. A method-like use
+     * yields a {@code MEMBERREF declTypeFqn#name(erasedParams)} ({@code <init>} for a constructor); a
+     * field / enum-constant use yields a {@code FIELDREF declTypeFqn#field} (no params).
      *
      * <p>This is purely additive to the type axis ({@link #resolveFileDependencies}) — it touches no
-     * shared primitive: it only <em>reads</em> {@code resolveCommitted}/{@code Occurrences} and builds the
-     * descriptor in the new {@link #memberDescriptor} helper. Constructors are out of scope (Task 2): a
-     * {@code Type::new} reference and any resolution to a {@code ResolvedConstructorDeclaration} are
-     * skipped (never emitted), mirroring the oracle's {@code ElementKind.METHOD}-only filter. Rows are
-     * deduped per {@code (relation, owner, descriptor)}. An unresolved use-site safe-degrades to a
-     * {@code resolved=false} entry keyed by the use-site's simple name (never a guessed descriptor).
+     * shared primitive: it only <em>reads</em> {@code resolveCommitted}/{@code Occurrences} (plus the same
+     * ambiguous-name {@code JavaParserFacade.solve} the type axis uses for {@code NAME}/{@code FIELD_ACCESS})
+     * and builds the descriptor in the {@link #memberDescriptor}/{@link #constructorDescriptor}/
+     * {@link #fieldDescriptor} helpers. Rows are deduped per {@code (relation, owner, descriptor)}. A
+     * {@code NAME}/{@code FIELD_ACCESS} that resolves to a non-field value (local/param/type) is skipped
+     * (not the field axis); any unresolved use-site safe-degrades to a {@code resolved=false} entry keyed
+     * by the use-site's simple name (never a guessed descriptor).
      */
     public List<MemberDependency> resolveFileMemberDependencies(ParsedUnit unit) {
+        return resolveFileMemberDependencies(unit, Long.MAX_VALUE);
+    }
+
+    /**
+     * As above, but bounded by an absolute wall-clock {@code deadlineNanos} ({@link System#nanoTime}
+     * basis): once the deadline passes the loop stops and returns the deps resolved so far. This is a
+     * cooperative, single-threaded budget — no worker threads, so it never reintroduces the concurrent
+     * {@code JavaParserFacade} access that made parallel resolve silent-wrong. A pathological file (a
+     * huge one whose per-occurrence symbol-solver cost accumulates superlinearly, e.g. commons-lang's
+     * {@code ArrayUtilsTest} with ~6.7k calls) safe-degrades to a partial result — a recall miss on the
+     * unprocessed tail, never a wrong answer — instead of hanging a whole-repo QA sweep. Overshoot is at
+     * most one occurrence's resolve (bounded, since no single solve is the pathology here). Pass
+     * {@link Long#MAX_VALUE} for the unbounded default (the product path; only the QA batch sets it).
+     */
+    public List<MemberDependency> resolveFileMemberDependencies(ParsedUnit unit, long deadlineNanos) {
         Set<MemberDependency> out = new LinkedHashSet<>();
         for (Occurrences.Occ o : Occurrences.scan(unit.cu())) {
-            if (o.kind() != OccurrenceKind.CALL && o.kind() != OccurrenceKind.METHOD_REF) {
-                continue;
+            if (System.nanoTime() >= deadlineNanos) {
+                break; // budget exhausted — safe-degrade the tail (partial result, never wrong)
             }
-            if (o.kind() == OccurrenceKind.METHOD_REF && "new".equals(o.targetName())) {
-                continue; // a constructor reference Type::new — Task 2, skipped on both sides
+            if (!isMemberUseSite(o.kind())) {
+                continue;
             }
             String owner = enclosingTypeFqn(o.node());
             if (owner == null) {
@@ -634,16 +666,31 @@ public final class JavaParserEngine implements AnalysisEngine {
         return new ArrayList<>(out);
     }
 
+    /** The use-site kinds the member axis resolves: calls, ctors, method/ctor refs, and field/name accesses. */
+    private static boolean isMemberUseSite(OccurrenceKind kind) {
+        return switch (kind) {
+            case CALL, INSTANTIATION, METHOD_REF, NAME, FIELD_ACCESS -> true;
+            case TYPE_REF, ANNOTATION -> false;
+        };
+    }
+
     /**
-     * Resolve one {@code CALL}/{@code METHOD_REF} use-site to its member descriptor, guarded down to
-     * {@link Throwable} (safe-degrade — never a wrong answer). Returns {@code null} when the resolution
-     * binds a constructor (Task 2, skipped entirely); a {@code resolved=false} entry when it misses.
+     * Resolve one member use-site to its descriptor, guarded down to {@link Throwable} (safe-degrade —
+     * never a wrong answer). A {@code NAME}/{@code FIELD_ACCESS} routes through the ambiguous-name
+     * resolver (the field path); every other kind resolves via the committed role. A method binds a
+     * {@code MEMBERREF declType#name(params)}, a constructor a {@code MEMBERREF declType#<init>(params)},
+     * a field / enum-constant a {@code FIELDREF declType#field}. Returns {@code null} to <em>skip</em> a
+     * name that resolves to a non-field value (a local/param/type — not the field axis); a
+     * {@code resolved=false} entry on any miss.
      */
     private MemberDependency resolveMember(Occurrences.Occ o, String owner) {
+        if (o.kind() == OccurrenceKind.NAME || o.kind() == OccurrenceKind.FIELD_ACCESS) {
+            return resolveFieldUse(o, owner);
+        }
         try {
             Object d = resolveCommitted(o);
-            if (d instanceof ResolvedConstructorDeclaration) {
-                return null; // constructor — out of scope for Task 1 (never emitted, like the oracle)
+            if (d instanceof ResolvedConstructorDeclaration rc) {
+                return new MemberDependency(MemberDependency.MEMBERREF, owner, constructorDescriptor(rc), true);
             }
             if (d instanceof ResolvedMethodDeclaration rm) {
                 return new MemberDependency(MemberDependency.MEMBERREF, owner, memberDescriptor(rm), true);
@@ -659,19 +706,81 @@ public final class JavaParserEngine implements AnalysisEngine {
     }
 
     /**
+     * The field axis: resolve a syntactically ambiguous {@code NAME}/{@code FIELD_ACCESS} use-site
+     * through the <em>same</em> {@link JavaParserFacade#solve} a real {@code find_references} uses, to a
+     * {@link ResolvedValueDeclaration}. If it is a field or enum constant, emit
+     * {@code FIELDREF declType#field}; if it is a local/param/pattern value, return {@code null} to skip
+     * (definitively not the field axis, so no row at all). An unsolved name safe-degrades to a
+     * {@code resolved=false} entry keyed by its simple name (never a guessed descriptor).
+     */
+    private MemberDependency resolveFieldUse(Occurrences.Occ o, String owner) {
+        try {
+            JavaParserFacade facade = JavaParserFacade.get(typeSolver);
+            SymbolReference<? extends ResolvedValueDeclaration> ref = o.node() instanceof FieldAccessExpr fa
+                    ? facade.solve(fa)
+                    : facade.solve((NameExpr) o.node());
+            if (!ref.isSolved()) {
+                return new MemberDependency(MemberDependency.FIELDREF, owner, o.targetName(), false);
+            }
+            String desc = fieldDescriptor(ref.getCorrespondingDeclaration());
+            return desc == null
+                    ? null // a local/param/type — resolved, but not a field: skip (no emission)
+                    : new MemberDependency(MemberDependency.FIELDREF, owner, desc, true);
+        } catch (Throwable t) {
+            if (DEBUG) {
+                t.printStackTrace();
+            }
+            return new MemberDependency(MemberDependency.FIELDREF, owner, o.targetName(), false);
+        }
+    }
+
+    /**
      * The canonical member descriptor {@code declTypeFqn#name(erasedParam,…)} of a resolved method — the
      * byte-identity contract shared with the javac oracle. The declaring type is the type that declares
      * the method ({@code rm.declaringType()}, an inherited call's declaring supertype), and the params are
      * read from the <em>declaration</em> (not call-site-inferred), each erased via {@link #erasedParam}.
      */
     private String memberDescriptor(ResolvedMethodDeclaration rm) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(rm.declaringType().getQualifiedName()).append('#').append(rm.getName()).append('(');
-        for (int i = 0; i < rm.getNumberOfParams(); i++) {
+        return rm.declaringType().getQualifiedName() + '#' + rm.getName() + erasedParams(rm);
+    }
+
+    /**
+     * The canonical constructor descriptor {@code declTypeFqn#<init>(erasedParam,…)} of a resolved
+     * constructor — the byte-identity contract shared with the javac oracle, whose ctor {@code Element}'s
+     * simple name is already {@code <init>}. The declaring type is {@code rc.declaringType()}; params are
+     * the declaration's formals, each erased via {@link #erasedParam} (so overloads stay distinct).
+     */
+    private String constructorDescriptor(ResolvedConstructorDeclaration rc) {
+        return rc.declaringType().getQualifiedName() + "#<init>" + erasedParams(rc);
+    }
+
+    /**
+     * The canonical field descriptor {@code declTypeFqn#field} of a resolved value — the byte-identity
+     * contract shared with the javac oracle. A field keys on its <em>declaring</em> type
+     * ({@code declaringType()}, so an inherited field attributes to the declaring supertype); an enum
+     * constant has no {@code declaringType()} of its own, but its type <em>is</em> its enum, so that is
+     * the declaring type. Returns {@code null} for any other value (local/param/pattern) — not the field
+     * axis, so the caller skips it.
+     */
+    private String fieldDescriptor(ResolvedValueDeclaration v) {
+        if (v.isField()) {
+            return v.asField().declaringType().getQualifiedName() + '#' + v.getName();
+        }
+        if (v.isEnumConstant()) {
+            com.github.javaparser.resolution.types.ResolvedType t = v.getType();
+            return t.isReferenceType() ? t.asReferenceType().getQualifiedName() + '#' + v.getName() : null;
+        }
+        return null;
+    }
+
+    /** The erased {@code (param,…)} suffix of a resolved method-like, each param erased via {@link #erasedParam}. */
+    private String erasedParams(ResolvedMethodLikeDeclaration m) {
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < m.getNumberOfParams(); i++) {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append(erasedParam(rm.getParam(i).getType()));
+            sb.append(erasedParam(m.getParam(i).getType()));
         }
         return sb.append(')').toString();
     }

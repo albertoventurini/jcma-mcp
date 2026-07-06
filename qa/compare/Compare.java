@@ -83,9 +83,14 @@ public final class Compare {
             // Type axis: the dependency IS the partitioned type (identity key) — unchanged behaviour.
             appendRelation(md, diffs, relation, title, oracleRows, jcmaRows, repoTypes, Function.identity());
         }
-        // Member axis (MEMBERREF): the dependency is `Type#name(params)`, so intra/external partitions
-        // on the DECLARING type (the substring before `#`), not the whole descriptor.
-        appendRelation(md, diffs, "MEMBERREF", "Member references (calls + method refs)",
+        // Member axis (MEMBERREF): the dependency is `Type#name(params)` (or `Type#<init>(params)` for a
+        // constructor), so intra/external partitions on the DECLARING type (the substring before `#`),
+        // not the whole descriptor.
+        appendRelation(md, diffs, "MEMBERREF", "Member references (calls + constructors + method refs)",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType);
+        // Field axis (FIELDREF): the dependency is `Type#field`, keyed on the DECLARING type just like
+        // the member axis (`declaringType` splits on `#` for both forms).
+        appendRelation(md, diffs, "FIELDREF", "Field references",
                 oracleRows, jcmaRows, repoTypes, Compare::declaringType);
 
         appendInferred(md, diffs, oracleRows, jcmaRows, repoTypes);
@@ -295,10 +300,13 @@ public final class Compare {
                 .append("resolve a real `find_references` uses, but over **every** type mention in the ")
                 .append("file (exhaustive selection, identical resolution), attributed to the enclosing ")
                 .append("type.\n");
-        md.append("- **Member references** (`MEMBERREF`): method calls and the member side of method ")
-                .append("references, as erased `declType#name(erasedParams)` descriptors (overloads stay ")
-                .append("distinct). Intra/external partitions on the **declaring type**. Constructors and ")
-                .append("field references are out of scope here (a later task).\n");
+        md.append("- **Member references** (`MEMBERREF`): method calls, the member side of method ")
+                .append("references, and constructors (`new X(..)` / `X::new`, as `declType#<init>(...)`), ")
+                .append("all erased `declType#name(erasedParams)` descriptors (overloads stay distinct). ")
+                .append("Intra/external partitions on the **declaring type**.\n");
+        md.append("- **Field references** (`FIELDREF`): field and enum-constant uses, as `declType#field` ")
+                .append("descriptors keyed on the **declaring type** (an inherited field attributes to its ")
+                .append("declaring supertype). No read/write split, no type.\n");
         md.append("- **Intra-repo** = the dependency is a repo-declared type; this is jcma's primary ")
                 .append("correctness signal. **External** resolution depends on classpath completeness ")
                 .append("and is reported separately.\n");

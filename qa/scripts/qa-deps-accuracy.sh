@@ -97,20 +97,23 @@ echo "qa: [3/5] running javac oracle …"
 java "$JCMA_REPO/qa/oracle/Oracle.java" "$ORACLE_TSV" "$CLASSPATH" "${ROOTS[@]}"
 
 # --- 4. jcma resolve-file over every source file (timed per file) -----------------------------
-echo "qa: [4/5] resolving with jcma (per file) …"
+echo "qa: [4/5] resolving with jcma (batch, one warm engine) …"
 : > "$JCMA_TSV"
 TIMES_FILE="$WORK/times.txt"; : > "$TIMES_FILE"
-FILE_COUNT=0
+RESOLVE_ERR="$WORK/resolve.err"
+# One process, one warm engine over the whole file set (mirrors the oracle's single javac task): the
+# solver caches persist across files instead of being rebuilt cold per file. Deterministic input order
+# (find -print0 | sort -z) is preserved; per-file elapsed comes back on stderr.
 RESOLVE_T0=$(date +%s.%N)
-while IFS= read -r -d '' f; do
-  T0=$(date +%s.%N)
-  "$JCMA_BINARY" resolve-file "$f" >> "$JCMA_TSV" 2>/dev/null || true
-  T1=$(date +%s.%N)
-  awk "BEGIN{printf \"%.1f\n\", ($T1-$T0)*1000}" >> "$TIMES_FILE"
-  FILE_COUNT=$((FILE_COUNT+1))
-done < <(find "${ROOTS[@]}" -name '*.java' -print0 | sort -z)
+find "${ROOTS[@]}" -name '*.java' -print0 | sort -z \
+  | "$JCMA_BINARY" resolve-file - > "$JCMA_TSV" 2> "$RESOLVE_ERR" || true
 RESOLVE_T1=$(date +%s.%N)
 RESOLVE_TOTAL=$(awk "BEGIN{printf \"%.1f\", $RESOLVE_T1-$RESOLVE_T0}")
+# Per-file elapsed is emitted as `resolve-file-ms<TAB>ms<TAB>path`; pull the ms column for the perf
+# stats, count the files, and surface any real (non-timing) stderr as diagnostics.
+grep '^resolve-file-ms' "$RESOLVE_ERR" | cut -f2 > "$TIMES_FILE" || true
+FILE_COUNT=$(grep -c '^resolve-file-ms' "$RESOLVE_ERR" || echo 0)
+grep -v '^resolve-file-ms' "$RESOLVE_ERR" | sed 's/^/    jcma-stderr: /' >&2 || true
 
 read -r RES_MEAN RES_P95 RES_MAX < <(sort -n "$TIMES_FILE" | awk '
   { a[NR]=$1; sum+=$1 }

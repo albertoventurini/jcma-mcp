@@ -66,7 +66,8 @@ import java.util.stream.Stream;
  *   SUPERTYPE       &lt;ownerFqn&gt; &lt;depFqn&gt;   # a direct extends/implements target
  *   TYPEREF         &lt;ownerFqn&gt; &lt;depFqn&gt;   # a type written in source (jcma's navigation contract)
  *   TYPEREF_INFERRED &lt;ownerFqn&gt; &lt;depFqn&gt;  # a type only javac infers: `var` local / implicit lambda param
- *   MEMBERREF       &lt;ownerFqn&gt; &lt;declType&gt;#name(erasedParams)  # a method call / method-reference member side
+ *   MEMBERREF       &lt;ownerFqn&gt; &lt;declType&gt;#name(erasedParams)  # a method call / method-ref / constructor (#&lt;init&gt;)
+ *   FIELDREF        &lt;ownerFqn&gt; &lt;declType&gt;#field   # a field or enum-constant use (keyed on the declaring type)
  * </pre>
  *
  * <p>A type mention is collected at the same syntactic positions jcma's occurrence scan covers —
@@ -169,6 +170,17 @@ public final class Oracle {
             sb.append(erasedParam(params.get(i).asType()));
         }
         return sb.append(')').toString();
+    }
+
+    /**
+     * The canonical field descriptor {@code declTypeFqn#field} of a resolved field or enum constant — the
+     * byte-identity contract shared with jcma. The declaring type is the field's enclosing element (an
+     * inherited field's declaring supertype); an enum constant's enclosing element is its enum. No params.
+     */
+    private String fieldDescriptor(VariableElement v) {
+        Element owner = v.getEnclosingElement();
+        String declType = owner instanceof TypeElement te ? te.getQualifiedName().toString() : "";
+        return declType + '#' + v.getSimpleName();
     }
 
     /**
@@ -313,6 +325,9 @@ public final class Oracle {
         @Override
         public Void visitNewClass(NewClassTree node, Void p) {
             collectType(node.getIdentifier(), owner());
+            // The member side of `new Foo(..)`: the invoked constructor, emitted as MEMBERREF
+            // declType#<init>(erasedParams) (its Element's simple name is already `<init>`).
+            collectMember(getCurrentPath(), owner());
             return super.visitNewClass(node, p);
         }
 
@@ -358,8 +373,8 @@ public final class Oracle {
         @Override
         public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
             // The member side of a call `foo.bar()` / `bar()` / `super.m()`: the resolved method, emitted
-            // as MEMBERREF declType#name(erasedParams). Constructors are out of scope (Task 2) — a `new`
-            // is a NewClassTree, not a MethodInvocationTree, and any non-METHOD element is dropped.
+            // as MEMBERREF declType#name(erasedParams). (A constructor is a NewClassTree, not a
+            // MethodInvocationTree — handled in visitNewClass.)
             collectMember(getCurrentPath(), owner());
             return super.visitMethodInvocation(node, p);
         }
@@ -369,24 +384,26 @@ public final class Oracle {
             // A type method reference `Type::method` names Type. (An instance reference `expr::method`
             // has a value qualifier → not a TypeElement → harmlessly dropped by collectType.)
             collectType(node.getQualifierExpression(), owner());
-            // The member side of the reference: the resolved method (a `Type::new` constructor reference
-            // resolves to ElementKind.CONSTRUCTOR and is dropped — Task 2).
+            // The member side of the reference: the resolved method or constructor (`Type::new` resolves
+            // to a CONSTRUCTOR → declType#<init>(erasedParams)).
             collectMember(getCurrentPath(), owner());
             return super.visitMemberReference(node, p);
         }
 
         /**
-         * Emit the {@code MEMBERREF declType#name(erasedParams)} of the method the use-site at
-         * {@code path} resolves to, attributed to {@code owner}. Only {@link ElementKind#METHOD} elements
-         * qualify — a constructor (Task 2) or an unresolved use-site contributes nothing (a safe-degraded
-         * miss, symmetric with jcma).
+         * Emit the {@code MEMBERREF declType#name(erasedParams)} of the method or constructor the
+         * use-site at {@code path} resolves to, attributed to {@code owner}. Only {@link ElementKind#METHOD}
+         * and {@link ElementKind#CONSTRUCTOR} elements qualify (a constructor's simple name is already
+         * {@code <init>}); an unresolved use-site contributes nothing (a safe-degraded miss, symmetric
+         * with jcma).
          */
         private void collectMember(TreePath path, String owner) {
             if (owner == null || owner.isEmpty()) {
                 return;
             }
             Element el = trees.getElement(path);
-            if (el == null || el.getKind() != ElementKind.METHOD || !(el instanceof ExecutableElement m)) {
+            if (el == null || !(el instanceof ExecutableElement m)
+                    || (el.getKind() != ElementKind.METHOD && el.getKind() != ElementKind.CONSTRUCTOR)) {
                 return;
             }
             emit("MEMBERREF", owner, memberDescriptor(m));
@@ -400,8 +417,50 @@ public final class Oracle {
             // references SomeType.)
             if (node.getIdentifier().contentEquals("class")) {
                 collectType(node.getExpression(), owner());
+            } else {
+                // A qualified field access `obj.field` / `this.x` / `Type.CONST` / enum `Color.RED`: the
+                // selected identifier is the field/enum-constant. (The qualifier `obj`/`Type` is an
+                // IdentifierTree visited separately — no double-count, mirroring jcma's FieldAccessExpr
+                // vs NameExpr split.)
+                collectField(getCurrentPath());
             }
             return super.visitMemberSelect(node, p);
+        }
+
+        @Override
+        public Void visitIdentifier(com.sun.source.tree.IdentifierTree node, Void p) {
+            // A bare name `x` / `field` / an enum constant in a switch case: emit a FIELDREF when it
+            // resolves to a field or enum constant. Non-field identifiers — type names, bare method
+            // names, package segments, locals, parameters — are strictly excluded by collectField.
+            collectField(getCurrentPath());
+            return super.visitIdentifier(node, p);
+        }
+
+        /**
+         * Emit the {@code FIELDREF declType#field} of the use-site at {@code path} when it resolves to a
+         * {@link VariableElement} that is a {@link ElementKind#FIELD} or {@link ElementKind#ENUM_CONSTANT},
+         * attributed to the current owner. Every other element — a type, a method, a package, a
+         * {@code LOCAL_VARIABLE}/{@code PARAMETER}/{@code EXCEPTION_PARAMETER}/{@code BINDING_VARIABLE} —
+         * is skipped (not the field axis), so bare method/type names and locals never emit.
+         */
+        private void collectField(TreePath path) {
+            String owner = owner();
+            if (owner == null || owner.isEmpty()) {
+                return;
+            }
+            Element el = trees.getElement(path);
+            if (!(el instanceof VariableElement v)) {
+                return;
+            }
+            // `this` / `super` resolve to a synthetic var javac reports with FIELD kind, but they are
+            // keywords, not field references — jcma models them as ThisExpr/SuperExpr (never a NAME
+            // occurrence), so exclude them here to keep the two sides apples-to-apples.
+            if (v.getSimpleName().contentEquals("this") || v.getSimpleName().contentEquals("super")) {
+                return;
+            }
+            if (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT) {
+                emit("FIELDREF", owner, fieldDescriptor(v));
+            }
         }
 
         private void collectSupertype(Tree typeTree, String owner) {

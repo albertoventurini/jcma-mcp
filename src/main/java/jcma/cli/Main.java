@@ -179,8 +179,10 @@ public final class Main {
                   resolve <file> <line:col>
                                        resolve the symbol at a 1-based position; print its
                                        FQN, signature, and declaration site
-                  resolve-file <file>  resolve a file's whole-file type dependencies (supertypes +
-                                       type references per declared type) as TSV (QA surface)
+                  resolve-file <file>... | -
+                                       resolve each file's whole-file type + member/field
+                                       dependencies as TSV (QA surface); many files (or - to read
+                                       NUL-delimited paths from stdin) reuse one warm engine
                   index-dump --symbols <indexDir>
                                        list the symbols + monikers in a persisted index store
                   index-dump --edges <indexDir> <moniker>
