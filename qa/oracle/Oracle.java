@@ -47,7 +47,9 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
@@ -86,6 +88,8 @@ public final class Oracle {
     private final Trees trees;
     private final Types types;
     private final Set<String> rows = new TreeSet<>();
+    /** Per-file source text cache for the synthetic-member span check (a member's decl may be in any unit). */
+    private final Map<JavaFileObject, CharSequence> sourceCache = new HashMap<>();
 
     private Oracle(Trees trees, Types types) {
         this.trees = trees;
@@ -99,9 +103,17 @@ public final class Oracle {
         }
         Path out = Path.of(args[0]);
         String classpath = args[1];
+        // Optional `--lombok <lombok.jar>` (anywhere after the classpath): run Lombok as javac's
+        // annotation processor so generated members (getters/setters/builders) are attributed and their
+        // uses can be labeled *_SYNTHETIC. Absent → the unchanged -proc:none path (no processing).
+        String lombokJar = null;
         List<Path> roots = new ArrayList<>();
         for (int i = 2; i < args.length; i++) {
-            roots.add(Path.of(args[i]));
+            if (args[i].equals("--lombok")) {
+                lombokJar = args[++i];
+            } else {
+                roots.add(Path.of(args[i]));
+            }
         }
 
         List<Path> sources = new ArrayList<>();
@@ -120,9 +132,18 @@ public final class Oracle {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         StandardJavaFileManager fm = compiler.getStandardFileManager(null, null, null);
         Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(sources);
-        List<String> options = new ArrayList<>(List.of(
-                "-classpath", classpath,
-                "-proc:none"));            // no annotation processing — we only need resolved types
+        List<String> options = new ArrayList<>(List.of("-classpath", classpath));
+        if (lombokJar != null) {
+            // Lombok-only annotation processing (the MapStruct-etc. guard: only Lombok's processor is
+            // named). javac attributes the generated members into the AST; the collector then detects
+            // them by their missing source span and tags their uses *_SYNTHETIC.
+            options.add("-processorpath");
+            options.add(lombokJar);
+            options.add("-processor");
+            options.add("lombok.launch.AnnotationProcessorHider$AnnotationProcessor");
+        } else {
+            options.add("-proc:none");     // no annotation processing — we only need resolved types
+        }
 
         JavacTask task = (JavacTask) compiler.getTask(
                 new PrintWriter(System.err), fm, diagnostic -> { /* swallow: partial resolution is fine */ },
@@ -200,6 +221,76 @@ public final class Oracle {
             return el instanceof TypeElement te ? te.getQualifiedName().toString() : e.toString();
         }
         return e.toString(); // primitive / void
+    }
+
+    /**
+     * Is this resolved method/constructor a <em>synthetic</em> (e.g. Lombok-generated) member? A
+     * constructor's real-declaration token is the enclosing type's simple name (a real ctor's source
+     * spells the class name, never {@code <init>}); a method's is its own name. See {@link #isGenerated}.
+     */
+    private boolean isSyntheticMember(ExecutableElement m) {
+        String token = m.getKind() == ElementKind.CONSTRUCTOR
+                ? enclosingSimpleName(m)
+                : m.getSimpleName().toString();
+        return isGenerated(m, token);
+    }
+
+    /** Is this resolved field/enum-constant a synthetic (generated) member? Its token is its own name. */
+    private boolean isSyntheticField(VariableElement v) {
+        return isGenerated(v, v.getSimpleName().toString());
+    }
+
+    /**
+     * The synthetic-vs-real discriminator. A member is generated iff its enclosing type <b>is</b>
+     * source-attributed <b>and</b> the member's own declaration span does not textually contain its
+     * name-token. Lombok pins a generated member's tree to the source position that <em>induced</em> it
+     * (a getter → its field, a setter/equals → {@code @Data}, a builder method → {@code @Builder}), so
+     * {@code getValue()}'s span is the {@code value} field text, not a real method — its name is absent.
+     * A hand-written member's span always brackets its own name.
+     *
+     * <p>Two gates are correctness-critical. (1) <b>Source-attributed owner</b>: an external classfile
+     * member also lacks a source declaration, but is library — not synthetic — so it stays plain
+     * MEMBERREF/FIELDREF (the conjunction the plan calls out). (2) <b>Valid own span required</b>: a
+     * javac-<em>implicit</em> member (a defaulted no-arg constructor) has no source span at all
+     * ({@code end < start}); that is not a Lombok member either, so it is left plain — symmetric with
+     * jcma, whose {@code toAst()} for an implicit constructor is empty (never tagged synthetic).
+     */
+    private boolean isGenerated(Element member, String token) {
+        Element enclosing = member.getEnclosingElement();
+        if (!(enclosing instanceof TypeElement te) || trees.getPath(te) == null) {
+            return false;                  // external / non-type owner → not synthetic (today's behavior)
+        }
+        Tree tree = trees.getTree(member);
+        TreePath path = trees.getPath(member);
+        if (tree == null || path == null) {
+            return false;                  // no tree (e.g. implicit default ctor) → not a Lombok member
+        }
+        CompilationUnitTree cu = path.getCompilationUnit();
+        SourcePositions sp = trees.getSourcePositions();
+        long start = sp.getStartPosition(cu, tree);
+        long end = sp.getEndPosition(cu, tree);
+        CharSequence src = sourceOf(cu);
+        if (start < 0 || end <= start || src == null || end > src.length()) {
+            return false;                  // no valid own span (implicit member) → not Lombok
+        }
+        return !src.subSequence((int) start, (int) end).toString().contains(token);
+    }
+
+    /** The simple name of {@code member}'s enclosing type (the real-declaration token for a constructor). */
+    private static String enclosingSimpleName(Element member) {
+        Element e = member.getEnclosingElement();
+        return e instanceof TypeElement te ? te.getSimpleName().toString() : "";
+    }
+
+    /** The source text of {@code cu}'s file (cached — a member's declaration may live in any unit). */
+    private CharSequence sourceOf(CompilationUnitTree cu) {
+        return sourceCache.computeIfAbsent(cu.getSourceFile(), f -> {
+            try {
+                return f.getCharContent(true);
+            } catch (IOException e) {
+                return "";
+            }
+        });
     }
 
     /** Walk one compilation unit, tracking the nearest enclosing named type as the attribution owner. */
@@ -406,7 +497,7 @@ public final class Oracle {
                     || (el.getKind() != ElementKind.METHOD && el.getKind() != ElementKind.CONSTRUCTOR)) {
                 return;
             }
-            emit("MEMBERREF", owner, memberDescriptor(m));
+            emit(isSyntheticMember(m) ? "MEMBERREF_SYNTHETIC" : "MEMBERREF", owner, memberDescriptor(m));
         }
 
         @Override
@@ -459,7 +550,7 @@ public final class Oracle {
                 return;
             }
             if (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT) {
-                emit("FIELDREF", owner, fieldDescriptor(v));
+                emit(isSyntheticField(v) ? "FIELDREF_SYNTHETIC" : "FIELDREF", owner, fieldDescriptor(v));
             }
         }
 

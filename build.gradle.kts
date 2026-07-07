@@ -55,6 +55,14 @@ val jdkIndexerJar by tasks.registering(Jar::class) {
     }
 }
 
+// The resolvable configuration that carries the test-only Lombok jar (see the dependency below). A
+// dedicated configuration keeps Lombok off jcma's own test classpath — only OracleLombokModeTest,
+// via a jar path passed as a system property, ever sees it (in a subprocess).
+val lombokJar by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
 dependencies {
     implementation("com.github.javaparser:javaparser-symbol-solver-core:3.28.2")
     implementation("org.jline:jline:3.27.1")
@@ -67,6 +75,12 @@ dependencies {
     // of truth is the embedded jar, run via `java -jar` on the host. JdkIndexTest exercises it
     // directly, so put its compiled classes on the test classpath. (Carries the task dependency.)
     testImplementation(files(jdkIndexerClasses))
+
+    // Test-only Lombok, resolved purely to hand the QA oracle-fixture test a jar path: the oracle
+    // (OracleLombokModeTest) runs Lombok as an annotation processor in a `java` subprocess over
+    // qa/fixtures/lombok. A dedicated configuration — NOT testImplementation — keeps Lombok off
+    // jcma's own test compile/runtime classpath, so its processor never activates on jcma's sources.
+    lombokJar("org.projectlombok:lombok:1.18.46")
 }
 
 java {
@@ -108,6 +122,13 @@ tasks.test {
     // On a normal checkout the corpus is absent and these are skipped; give the JVM room so the
     // corpus-present (local perf/recall) path runs instead of thrashing.
     maxHeapSize = "2g"
+    // Hand OracleLombokModeTest the resolved test-only Lombok jar (it launches the QA oracle in a
+    // `java` subprocess with Lombok on the processorpath). Set in doFirst so the configuration
+    // resolves at execution time, not during script configuration.
+    inputs.files(lombokJar)
+    doFirst {
+        systemProperty("jcma.test.lombok.jar", lombokJar.singleFile.absolutePath)
+    }
 }
 
 graalvmNative {

@@ -81,17 +81,18 @@ public final class Compare {
             String title = relation.equals("SUPERTYPE")
                     ? "Supertypes (extends/implements)" : "Outgoing type references";
             // Type axis: the dependency IS the partitioned type (identity key) — unchanged behaviour.
-            appendRelation(md, diffs, relation, title, oracleRows, jcmaRows, repoTypes, Function.identity());
+            appendRelation(md, diffs, relation, title, oracleRows, jcmaRows, repoTypes, Function.identity(), null);
         }
-        // Member axis (MEMBERREF): the dependency is `Type#name(params)` (or `Type#<init>(params)` for a
-        // constructor), so intra/external partitions on the DECLARING type (the substring before `#`),
-        // not the whole descriptor.
+        // Member axis (MEMBERREF ∪ MEMBERREF_SYNTHETIC): the dependency is `Type#name(params)` (or
+        // `Type#<init>(params)` for a constructor), so intra/external partitions on the DECLARING type
+        // (the substring before `#`), not the whole descriptor. The headline unions the synthetic label
+        // (label-blind), with a synthetic-vs-real slice keyed on it.
         appendRelation(md, diffs, "MEMBERREF", "Member references (calls + constructors + method refs)",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType);
-        // Field axis (FIELDREF): the dependency is `Type#field`, keyed on the DECLARING type just like
-        // the member axis (`declaringType` splits on `#` for both forms).
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "MEMBERREF_SYNTHETIC");
+        // Field axis (FIELDREF ∪ FIELDREF_SYNTHETIC): the dependency is `Type#field`, keyed on the
+        // DECLARING type just like the member axis (`declaringType` splits on `#` for both forms).
         appendRelation(md, diffs, "FIELDREF", "Field references",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType);
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC");
 
         appendInferred(md, diffs, oracleRows, jcmaRows, repoTypes);
         appendPerf(md, perf);
@@ -128,9 +129,12 @@ public final class Compare {
 
     private static void appendRelation(StringBuilder md, List<String> diffs, String relation, String title,
             List<String[]> oracleRows, List<String[]> jcmaRows, Set<String> repoTypes,
-            Function<String, String> partitionKey) {
-        Set<Edge> oracleAll = edges(oracleRows, relation);
-        Set<Edge> jcmaAll = edges(jcmaRows, relation);
+            Function<String, String> partitionKey, String syntheticLabel) {
+        // Headline is label-blind: the base relation ∪ its optional _SYNTHETIC label, matched on
+        // (owner, descriptor). A synthetic-vs-real disagreement on a byte-identical member is then a
+        // slice difference (below), never a headline miss.
+        Set<Edge> oracleAll = edges(oracleRows, relation, syntheticLabel);
+        Set<Edge> jcmaAll = edges(jcmaRows, relation, syntheticLabel);
 
         md.append("## ").append(title).append("\n\n");
         md.append("| partition | oracle | jcma | matched | recall | precision |\n");
@@ -140,6 +144,12 @@ public final class Compare {
         appendPartitionRow(md, "external", filter(oracleAll, repoTypes, false, partitionKey),
                 filter(jcmaAll, repoTypes, false, partitionKey));
         appendPartitionRow(md, "all", oracleAll, jcmaAll);
+        if (syntheticLabel != null) {
+            // Synthetic-vs-real slice: recall/precision over the _SYNTHETIC-labeled rows only
+            // (oracle-synthetic vs jcma-synthetic), keyed on the label. Synthetic ⊂ intra by construction.
+            appendPartitionRow(md, "synthetic", edges(oracleRows, syntheticLabel),
+                    edges(jcmaRows, syntheticLabel));
+        }
         md.append("\n");
 
         // Macro (per-owner mean) for the headline intra-repo partition.
@@ -307,6 +317,13 @@ public final class Compare {
         md.append("- **Field references** (`FIELDREF`): field and enum-constant uses, as `declType#field` ")
                 .append("descriptors keyed on the **declaring type** (an inherited field attributes to its ")
                 .append("declaring supertype). No read/write split, no type.\n");
+        md.append("- **Synthetic slice** (`*_SYNTHETIC`): uses of a Lombok-generated member — a getter/")
+                .append("setter/builder/generated-constructor with no source body. The member/field ")
+                .append("**headline is label-blind** (the base and `_SYNTHETIC` relations union, matched on ")
+                .append("`(owner, descriptor)`), so a synthetic-vs-real disagreement on a byte-identical ")
+                .append("member is a *slice* difference, never a phantom headline miss. The `synthetic` ")
+                .append("partition row scores jcma's synthetic-labeled uses against the oracle's; it is a ")
+                .append("subset of intra-repo.\n");
         md.append("- **Intra-repo** = the dependency is a repo-declared type; this is jcma's primary ")
                 .append("correctness signal. **External** resolution depends on classpath completeness ")
                 .append("and is reported separately.\n");
@@ -357,10 +374,23 @@ public final class Compare {
 
     // ---------------------------------------------------------------- helpers
 
-    private static Set<Edge> edges(List<String[]> rows, String relation) {
+    /**
+     * The {@link Edge} set of {@code rows} whose relation is any of {@code relations} (a {@code null}
+     * relation is ignored, so a caller can pass an optional synthetic label). A member/field headline is
+     * label-blind — the base and {@code _SYNTHETIC} relations union here and match on {@code (owner,
+     * descriptor)} — so a byte-identical member counted synthetic on one side and real on the other is a
+     * match, never a phantom headline miss.
+     */
+    private static Set<Edge> edges(List<String[]> rows, String... relations) {
+        Set<String> wanted = new TreeSet<>();
+        for (String r : relations) {
+            if (r != null) {
+                wanted.add(r);
+            }
+        }
         Set<Edge> out = new TreeSet<>(Comparator.comparing(Edge::owner).thenComparing(Edge::dep));
         for (String[] r : rows) {
-            if (r[0].equals(relation)) {
+            if (wanted.contains(r[0])) {
                 out.add(new Edge(r[1], r[2]));
             }
         }

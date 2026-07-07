@@ -94,7 +94,33 @@ echo "    $(wc -l < "$REPO_TYPES") repo type(s)"
 
 # --- 3. javac AST oracle ----------------------------------------------------------------------
 echo "qa: [3/5] running javac oracle …"
-java "$JCMA_REPO/qa/oracle/Oracle.java" "$ORACLE_TSV" "$CLASSPATH" "${ROOTS[@]}"
+# Lombok discovery: if the repo's persisted classpath carries a Lombok jar, run the oracle in
+# --lombok mode so javac attributes Lombok-generated members (getters/setters/builders) and their
+# uses get the *_SYNTHETIC label. Not found → the oracle runs plain (-proc:none) → an empty
+# synthetic partition. One code path, with and without Lombok.
+LOMBOK_JAR="$(tr ':' '\n' <<<"$CLASSPATH" | grep -E '/lombok-[0-9][^/]*\.jar$|/lombok\.jar$' | head -n1 || true)"
+LOMBOK_ARGS=()
+if [[ -n "$LOMBOK_JAR" ]]; then
+  echo "qa: lombok detected → oracle in --lombok mode ($LOMBOK_JAR)"
+  LOMBOK_ARGS=(--lombok "$LOMBOK_JAR")
+fi
+# The standard --add-opens set Lombok needs to run inside javac on JDK 25 (harmless without Lombok,
+# so it is always passed — one code path). Pinned by Task 3 spike step 0.
+ADD_OPENS=(
+  --add-opens jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED
+  --add-opens jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED
+)
+java "${ADD_OPENS[@]}" "$JCMA_REPO/qa/oracle/Oracle.java" \
+  "$ORACLE_TSV" "$CLASSPATH" "${LOMBOK_ARGS[@]}" "${ROOTS[@]}"
 
 # --- 4. jcma resolve-file over every source file (timed per file) -----------------------------
 echo "qa: [4/5] resolving with jcma (batch, one warm engine) …"

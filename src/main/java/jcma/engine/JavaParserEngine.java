@@ -690,10 +690,10 @@ public final class JavaParserEngine implements AnalysisEngine {
         try {
             Object d = resolveCommitted(o);
             if (d instanceof ResolvedConstructorDeclaration rc) {
-                return new MemberDependency(MemberDependency.MEMBERREF, owner, constructorDescriptor(rc), true);
+                return new MemberDependency(memberLabel(rc), owner, constructorDescriptor(rc), true);
             }
             if (d instanceof ResolvedMethodDeclaration rm) {
-                return new MemberDependency(MemberDependency.MEMBERREF, owner, memberDescriptor(rm), true);
+                return new MemberDependency(memberLabel(rm), owner, memberDescriptor(rm), true);
             }
             // A method-like use-site that resolved to neither a method nor a constructor: degrade.
             return new MemberDependency(MemberDependency.MEMBERREF, owner, o.targetName(), false);
@@ -722,16 +722,40 @@ public final class JavaParserEngine implements AnalysisEngine {
             if (!ref.isSolved()) {
                 return new MemberDependency(MemberDependency.FIELDREF, owner, o.targetName(), false);
             }
-            String desc = fieldDescriptor(ref.getCorrespondingDeclaration());
+            ResolvedValueDeclaration decl = ref.getCorrespondingDeclaration();
+            String desc = fieldDescriptor(decl);
             return desc == null
                     ? null // a local/param/type — resolved, but not a field: skip (no emission)
-                    : new MemberDependency(MemberDependency.FIELDREF, owner, desc, true);
+                    : new MemberDependency(fieldLabel(decl), owner, desc, true);
         } catch (Throwable t) {
             if (DEBUG) {
                 t.printStackTrace();
             }
             return new MemberDependency(MemberDependency.FIELDREF, owner, o.targetName(), false);
         }
+    }
+
+    /**
+     * The member label for a resolved method/constructor: {@link MemberDependency#MEMBERREF_SYNTHETIC}
+     * when its backing AST is a synthetic (e.g. Lombok-generated) node injected by
+     * {@link SyntheticAugmentation}, else plain {@link MemberDependency#MEMBERREF}. Jar/JDK-backed decls
+     * have an empty {@code toAst()} → never synthetic. Pure tagging — the descriptor is identical either way.
+     */
+    private static String memberLabel(Object decl) {
+        return isSyntheticDecl(decl) ? MemberDependency.MEMBERREF_SYNTHETIC : MemberDependency.MEMBERREF;
+    }
+
+    /** The field label, {@link MemberDependency#FIELDREF_SYNTHETIC} for a synthetic-backed field, else {@link MemberDependency#FIELDREF}. */
+    private static String fieldLabel(Object decl) {
+        return isSyntheticDecl(decl) ? MemberDependency.FIELDREF_SYNTHETIC : MemberDependency.FIELDREF;
+    }
+
+    /** True if the resolved declaration's backing AST is a synthetic injected node (empty {@code toAst()} → false). */
+    private static boolean isSyntheticDecl(Object decl) {
+        if (!(decl instanceof AssociableToAST associable)) {
+            return false;
+        }
+        return associable.toAst().map(JavaParserEngine::isSynthetic).orElse(false);
     }
 
     /**

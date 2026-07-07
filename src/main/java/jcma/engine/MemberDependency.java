@@ -29,4 +29,15 @@ public record MemberDependency(String relation, String ownerFqn, String descript
 
     /** The {@code FIELDREF} relation label (a field or enum-constant use, as {@code declType#field}). */
     public static final String FIELDREF = "FIELDREF";
+
+    /**
+     * The {@code MEMBERREF_SYNTHETIC} label — a method/constructor use whose resolved declaration is a
+     * <em>synthetic</em> (e.g. Lombok-generated) member, injected with no source body by
+     * {@link SyntheticAugmentation}. Byte-identical to {@link #MEMBERREF} except for the label, so the
+     * QA comparator's member headline is label-blind while a synthetic-vs-real slice keys on this label.
+     */
+    public static final String MEMBERREF_SYNTHETIC = "MEMBERREF_SYNTHETIC";
+
+    /** The {@code FIELDREF_SYNTHETIC} label — a field/enum-constant use whose resolved declaration is synthetic. */
+    public static final String FIELDREF_SYNTHETIC = "FIELDREF_SYNTHETIC";
 }
