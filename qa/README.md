@@ -71,8 +71,10 @@ Outputs (under `qa/out/`, `<repo>` = the repo's directory name):
 
 The script is idempotent and deterministic: it uses a fresh temp `XDG_CACHE_HOME` per run (so it never
 collides with a live `jcma serve` index lock), and re-running yields identical TSVs. The generated
-artifacts (report, diffs, raw TSVs) are host-dependent and reproducible, so they are **not** committed —
-only the hand-written `tiko-trust-rule-engine-spotcheck.md` (authored divergence analysis) is.
+artifacts (report, diffs, raw TSVs) are host-dependent and reproducible, so they are **not** committed.
+The committed guidance is [`METHODOLOGY.md`](METHODOLOGY.md) — a repo-agnostic guide to reading a run
+and hand-classifying its divergences (real miss vs safe-degrade vs oracle artifact vs classpath gap vs
+inferred-only vs synthetic-slice), not a per-repo artifact.
 
 ## Reading the numbers
 

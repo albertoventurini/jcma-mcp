@@ -33,6 +33,15 @@ public final class Compare {
     /** A directed dependency edge: which type depends on which, under a relation + partition. */
     private record Edge(String owner, String dep) {}
 
+    /**
+     * A compact per-axis summary for the Overview table: the axis label and its micro {@code {recall,
+     * precision}} for the intra-repo and external partitions ({@code ext} is {@code null} for a
+     * synthetic sub-summary, which has no external partition → rendered {@code —}). {@code synthetic}
+     * carries the axis's {@code *_SYNTHETIC} slice as its own sub-summary, or {@code null} for an axis
+     * without one. Built from the very sets the detailed section scores, so the two never drift.
+     */
+    private record AxisSummary(String label, double[] intra, double[] ext, AxisSummary synthetic) {}
+
     private static final String[] RELATIONS = {"SUPERTYPE", "TYPEREF"};
 
     public static void main(String[] args) throws IOException {
@@ -77,27 +86,35 @@ public final class Compare {
 
         appendCoverage(md, oracleRows, jcmaRows, jcmaUnresolved, repoTypes);
 
+        // Each axis emits its detailed section into `details` and returns a compact `AxisSummary`; the
+        // Overview (rendered into `md` right after Coverage) is assembled from those same numbers, so the
+        // at-a-glance table and the detailed sections can never drift. The detailed sections keep their
+        // original order and byte-for-byte content — the refactor only relocates where the numbers show.
+        StringBuilder details = new StringBuilder();
+        List<AxisSummary> axes = new ArrayList<>();
+
         for (String relation : RELATIONS) {
             String title = relation.equals("SUPERTYPE")
                     ? "Supertypes (extends/implements)" : "Outgoing type references";
             // Type axis: the dependency IS the partitioned type (identity key) — unchanged behaviour.
-            appendRelation(md, diffs, relation, title, oracleRows, jcmaRows, repoTypes, Function.identity(), null);
+            axes.add(appendRelation(details, diffs, relation, title, oracleRows, jcmaRows, repoTypes,
+                    Function.identity(), null));
         }
         // Member axis (MEMBERREF ∪ MEMBERREF_SYNTHETIC): the dependency is `Type#name(params)` (or
         // `Type#<init>(params)` for a constructor), so intra/external partitions on the DECLARING type
         // (the substring before `#`), not the whole descriptor. The headline unions the synthetic label
         // (label-blind), with a synthetic-vs-real slice keyed on it.
-        appendRelation(md, diffs, "MEMBERREF", "Member references (calls + constructors + method refs)",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "MEMBERREF_SYNTHETIC");
+        axes.add(appendRelation(details, diffs, "MEMBERREF", "Member references (calls + constructors + method refs)",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "MEMBERREF_SYNTHETIC"));
         // Field axis (FIELDREF ∪ FIELDREF_SYNTHETIC): the dependency is `Type#field`, keyed on the
         // DECLARING type just like the member axis (`declaringType` splits on `#` for both forms).
-        appendRelation(md, diffs, "FIELDREF", "Field references",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC");
+        axes.add(appendRelation(details, diffs, "FIELDREF", "Field references",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC"));
         // Override axis (OVERRIDE): the edge is `subDesc → superDesc`, both `Type#name(params)`. It
         // partitions on the DECLARING type of the *super* method (the override target), so intra =
         // the overridden method is a repo-declared type's — jcma's primary override-navigation signal.
-        appendRelation(md, diffs, "OVERRIDE", "Method overrides",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, null);
+        axes.add(appendRelation(details, diffs, "OVERRIDE", "Method overrides",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, null));
         // Subtype axis (SUBTYPE): the oracle emits no SUBTYPE rows — the truth set is its SUPERTYPE
         // rows transposed (owner=super, dep=sub), restricted to repo-declared supers (the harness only
         // queries repo types, so an external super's repo subtype is out of query scope). jcma's SUBTYPE
@@ -109,8 +126,12 @@ public final class Compare {
                 oracleWithSubtypes.add(new String[] {"SUBTYPE", r[2], r[1]});
             }
         }
-        appendRelation(md, diffs, "SUBTYPE", "Type subtypes",
-                oracleWithSubtypes, jcmaRows, repoTypes, Function.identity(), null);
+        axes.add(appendRelation(details, diffs, "SUBTYPE", "Type subtypes",
+                oracleWithSubtypes, jcmaRows, repoTypes, Function.identity(), null));
+
+        // Overview before details (computed from the summaries just collected), then the buffered detail.
+        appendOverview(md, axes);
+        md.append(details);
 
         appendInferred(md, diffs, oracleRows, jcmaRows, repoTypes);
         appendPerf(md, perf);
@@ -145,7 +166,7 @@ public final class Compare {
         }
     }
 
-    private static void appendRelation(StringBuilder md, List<String> diffs, String relation, String title,
+    private static AxisSummary appendRelation(StringBuilder md, List<String> diffs, String relation, String title,
             List<String[]> oracleRows, List<String[]> jcmaRows, Set<String> repoTypes,
             Function<String, String> partitionKey, String syntheticLabel) {
         // Headline is label-blind: the base relation ∪ its optional _SYNTHETIC label, matched on
@@ -153,26 +174,30 @@ public final class Compare {
         // slice difference (below), never a headline miss.
         Set<Edge> oracleAll = edges(oracleRows, relation, syntheticLabel);
         Set<Edge> jcmaAll = edges(jcmaRows, relation, syntheticLabel);
+        Set<Edge> oIntra = filter(oracleAll, repoTypes, true, partitionKey);
+        Set<Edge> jIntra = filter(jcmaAll, repoTypes, true, partitionKey);
+        Set<Edge> oExt = filter(oracleAll, repoTypes, false, partitionKey);
+        Set<Edge> jExt = filter(jcmaAll, repoTypes, false, partitionKey);
 
         md.append("## ").append(title).append("\n\n");
         md.append("| partition | oracle | jcma | matched | recall | precision |\n");
         md.append("|---|---|---|---|---|---|\n");
-        appendPartitionRow(md, "intra-repo", filter(oracleAll, repoTypes, true, partitionKey),
-                filter(jcmaAll, repoTypes, true, partitionKey));
-        appendPartitionRow(md, "external", filter(oracleAll, repoTypes, false, partitionKey),
-                filter(jcmaAll, repoTypes, false, partitionKey));
+        appendPartitionRow(md, "intra-repo", oIntra, jIntra);
+        appendPartitionRow(md, "external", oExt, jExt);
         appendPartitionRow(md, "all", oracleAll, jcmaAll);
+        AxisSummary syntheticSummary = null;
         if (syntheticLabel != null) {
             // Synthetic-vs-real slice: recall/precision over the _SYNTHETIC-labeled rows only
             // (oracle-synthetic vs jcma-synthetic), keyed on the label. Synthetic ⊂ intra by construction.
-            appendPartitionRow(md, "synthetic", edges(oracleRows, syntheticLabel),
-                    edges(jcmaRows, syntheticLabel));
+            Set<Edge> oSyn = edges(oracleRows, syntheticLabel);
+            Set<Edge> jSyn = edges(jcmaRows, syntheticLabel);
+            appendPartitionRow(md, "synthetic", oSyn, jSyn);
+            // No external partition for the synthetic slice (⊂ intra) → ext null, rendered `—` in Overview.
+            syntheticSummary = new AxisSummary(overviewLabel(relation) + " · synthetic", rp(oSyn, jSyn), null, null);
         }
         md.append("\n");
 
         // Macro (per-owner mean) for the headline intra-repo partition.
-        Set<Edge> oIntra = filter(oracleAll, repoTypes, true, partitionKey);
-        Set<Edge> jIntra = filter(jcmaAll, repoTypes, true, partitionKey);
         double[] macro = macroAverages(oIntra, jIntra);
         md.append(String.format("Intra-repo **macro** (per-type mean): recall %.1f%%, precision %.1f%% "
                 + "over %d owner type(s).%n%n", macro[0] * 100, macro[1] * 100, (int) macro[2]));
@@ -193,8 +218,6 @@ public final class Compare {
             }
         }
         // External diffs to the diff file too (not headlined, but spot-checkable).
-        Set<Edge> oExt = filter(oracleAll, repoTypes, false, partitionKey);
-        Set<Edge> jExt = filter(jcmaAll, repoTypes, false, partitionKey);
         for (Edge e : oExt) {
             if (!jExt.contains(e)) {
                 diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\texternal");
@@ -207,6 +230,51 @@ public final class Compare {
         }
 
         appendWorstOffenders(md, missByOwner, extraByOwner);
+
+        return new AxisSummary(overviewLabel(relation), rp(oIntra, jIntra), rp(oExt, jExt), syntheticSummary);
+    }
+
+    /** Short Overview-row label for a relation, reusing the detailed-section titles in compact form. */
+    private static String overviewLabel(String relation) {
+        return switch (relation) {
+            case "SUPERTYPE" -> "supertypes";
+            case "TYPEREF" -> "type refs";
+            case "MEMBERREF" -> "members";
+            case "FIELDREF" -> "fields";
+            case "OVERRIDE" -> "overrides";
+            case "SUBTYPE" -> "subtypes";
+            default -> relation.toLowerCase();
+        };
+    }
+
+    /**
+     * The at-a-glance dashboard: one micro recall/precision row per axis (intra + external), rendered
+     * before the detailed sections but assembled from the same {@link AxisSummary} values those sections
+     * scored. Members and fields each add a {@code · synthetic} sub-row (external N/A → {@code —}).
+     */
+    private static void appendOverview(StringBuilder md, List<AxisSummary> axes) {
+        md.append("## Overview\n\n");
+        md.append("Per-axis micro recall/precision at a glance — **intra-repo** (jcma's headline ")
+                .append("correctness signal) and **external** (classpath-dependent). Macro means, worst ")
+                .append("offenders, and the full per-type divergence list are in the detailed sections ")
+                .append("below and the `*-diffs.tsv`.\n\n");
+        md.append("| axis | intra R | intra P | ext R | ext P |\n");
+        md.append("|---|---|---|---|---|\n");
+        for (AxisSummary a : axes) {
+            appendOverviewRow(md, a);
+            if (a.synthetic() != null) {
+                appendOverviewRow(md, a.synthetic());
+            }
+        }
+        md.append("\n");
+    }
+
+    private static void appendOverviewRow(StringBuilder md, AxisSummary a) {
+        String ext = a.ext() == null
+                ? "— | —"
+                : String.format("%.1f%% | %.1f%%", a.ext()[0] * 100, a.ext()[1] * 100);
+        md.append(String.format("| %s | %.1f%% | %.1f%% | %s |%n",
+                a.label(), a.intra()[0] * 100, a.intra()[1] * 100, ext));
     }
 
     /**
@@ -367,10 +435,21 @@ public final class Compare {
 
     private static void appendPartitionRow(StringBuilder md, String label, Set<Edge> oracle, Set<Edge> jcma) {
         long matched = oracle.stream().filter(jcma::contains).count();
+        double[] pr = rp(oracle, jcma);
+        md.append(String.format("| %s | %d | %d | %d | %.1f%% | %.1f%% |%n",
+                label, oracle.size(), jcma.size(), matched, pr[0] * 100, pr[1] * 100));
+    }
+
+    /**
+     * Micro {@code {recall, precision}} of {@code jcma} against {@code oracle}. An empty oracle → recall
+     * 1.0 (nothing to miss); empty jcma → precision 1.0 (nothing wrong emitted) — the same convention
+     * {@link #appendPartitionRow} renders, so the Overview and the detailed rows never diverge.
+     */
+    private static double[] rp(Set<Edge> oracle, Set<Edge> jcma) {
+        long matched = oracle.stream().filter(jcma::contains).count();
         double recall = oracle.isEmpty() ? 1.0 : (double) matched / oracle.size();
         double precision = jcma.isEmpty() ? 1.0 : (double) matched / jcma.size();
-        md.append(String.format("| %s | %d | %d | %d | %.1f%% | %.1f%% |%n",
-                label, oracle.size(), jcma.size(), matched, recall * 100, precision * 100));
+        return new double[] {recall, precision};
     }
 
     /** {recall, precision, ownerCount} averaged per owner present in the oracle (recall) / jcma (precision). */

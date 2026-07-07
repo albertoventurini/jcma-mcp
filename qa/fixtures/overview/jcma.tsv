@@ -1,0 +1,14 @@
+SUPERTYPE	app.Sub	app.Base
+SUPERTYPE	app.Circle	app.Shape
+SUPERTYPE	app.C	app.Shape
+SUPERTYPE	app.A	java.util.List
+TYPEREF	app.A	app.B
+TYPEREF	app.A	app.C
+TYPEREF	app.A	java.util.List
+MEMBERREF	app.A	app.B#foo()
+MEMBERREF	app.A	java.util.List#add(java.lang.Object)
+FIELDREF	app.A	app.B#field1
+FIELDREF_SYNTHETIC	app.A	app.C#value
+OVERRIDE	app.Sub#foo()	app.Base#foo()
+SUBTYPE	app.Base	app.Sub
+SUBTYPE	app.Shape	app.Circle
