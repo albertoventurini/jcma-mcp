@@ -149,6 +149,13 @@ read -r RES_MEAN RES_P95 RES_MAX < <(sort -n "$TIMES_FILE" | awk '
     printf "%.1f %.1f %.1f\n", sum/NR, p95, a[NR]
   }')
 
+# --- 4b. jcma subtypes: the index-backed reverse-edge walk (find_subtypes) ---------------------
+# A different code path than resolve-file: feed every repo type FQN to `jcma subtypes`, which walks the
+# persisted index's reverse EXTENDS/IMPLEMENTS edges and prints SUBTYPE rows. Append them to the same
+# jcma tsv (Compare reads one file); reuses the step-1 index under the same fresh XDG_CACHE_HOME.
+echo "qa: [4b/5] resolving subtypes (index reverse-edge walk) …"
+"$JCMA_BINARY" -C "$REPO" subtypes < "$REPO_TYPES" >> "$JCMA_TSV" 2>>"$RESOLVE_ERR" || true
+
 # --- 5. compare + report ----------------------------------------------------------------------
 echo "qa: [5/5] comparing + writing report …"
 cat > "$PERF" <<EOF

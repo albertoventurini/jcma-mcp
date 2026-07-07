@@ -91,6 +91,9 @@ public final class Main {
             case "supertypes" -> {
                 return Supertypes.run(cwd, a, out, err);
             }
+            case "subtypes" -> {
+                return Subtypes.run(cwd, a, out, err);
+            }
             case "repl" -> {
                 return Repl.run(cwd, a, out, err);
             }
@@ -208,6 +211,9 @@ public final class Main {
                   supertypes <symbol> [--deadline <ms>]
                                        print a symbol's EXTENDS/IMPLEMENTS/OVERRIDES edges in both
                                        directions (supertypes out, subtypes/overriders in)
+                  subtypes [--deadline <ms>]
+                                       read type names (one per line) from stdin; print each type's
+                                       direct EXTENDS/IMPLEMENTS subtypes as SUBTYPE TSV (QA surface)
                   repl                 long-running query loop over one live session (warm edge
                                        cache + live node-diff cascade on out-of-band edits);
                                        each query takes an optional --deadline <ms>

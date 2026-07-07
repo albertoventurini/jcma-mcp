@@ -34,6 +34,7 @@ import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -48,6 +49,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,6 +72,7 @@ import java.util.stream.Stream;
  *   TYPEREF_INFERRED &lt;ownerFqn&gt; &lt;depFqn&gt;  # a type only javac infers: `var` local / implicit lambda param
  *   MEMBERREF       &lt;ownerFqn&gt; &lt;declType&gt;#name(erasedParams)  # a method call / method-ref / constructor (#&lt;init&gt;)
  *   FIELDREF        &lt;ownerFqn&gt; &lt;declType&gt;#field   # a field or enum-constant use (keyed on the declaring type)
+ *   OVERRIDE        &lt;subDesc&gt;  &lt;superDesc&gt;         # an overriding method → each direct ancestor method it overrides
  * </pre>
  *
  * <p>A type mention is collected at the same syntactic positions jcma's occurrence scan covers —
@@ -87,13 +90,15 @@ public final class Oracle {
 
     private final Trees trees;
     private final Types types;
+    private final Elements elements;
     private final Set<String> rows = new TreeSet<>();
     /** Per-file source text cache for the synthetic-member span check (a member's decl may be in any unit). */
     private final Map<JavaFileObject, CharSequence> sourceCache = new HashMap<>();
 
-    private Oracle(Trees trees, Types types) {
+    private Oracle(Trees trees, Types types, Elements elements) {
         this.trees = trees;
         this.types = types;
+        this.elements = elements;
     }
 
     public static void main(String[] args) throws Exception {
@@ -149,7 +154,7 @@ public final class Oracle {
                 new PrintWriter(System.err), fm, diagnostic -> { /* swallow: partial resolution is fine */ },
                 options, null, units);
         Trees trees = Trees.instance(task);
-        Oracle oracle = new Oracle(trees, task.getTypes());
+        Oracle oracle = new Oracle(trees, task.getTypes(), task.getElements());
 
         Iterable<? extends CompilationUnitTree> parsed = task.parse();
         task.analyze();                    // attribute types so getElement resolves
@@ -410,7 +415,56 @@ public final class Oracle {
                     collectType(bound, owner());
                 }
             }
+            collectOverrides(getCurrentPath());
             return super.visitMethod(node, p);
+        }
+
+        /**
+         * Emit an {@code OVERRIDE subDesc superDesc} row for every direct ancestor method this method
+         * declaration overrides / implements. The method's {@link ExecutableElement} is walked against
+         * each transitive supertype's declared methods, testing {@link Elements#overrides}; both sides
+         * reuse {@link #memberDescriptor(ExecutableElement)} so the edge is the byte-identical
+         * {@code declTypeFqn#name(erasedParams)} pair jcma's {@code resolve-file} emits. A constructor,
+         * a static method, or an unresolved declaration contributes nothing (a safe-degraded skip,
+         * symmetric with jcma).
+         */
+        private void collectOverrides(TreePath path) {
+            Element el = trees.getElement(path);
+            if (!(el instanceof ExecutableElement method) || el.getKind() != ElementKind.METHOD) {
+                return;
+            }
+            if (!(method.getEnclosingElement() instanceof TypeElement enclosing)) {
+                return;
+            }
+            if (enclosing.getQualifiedName().isEmpty()) {
+                return;     // anonymous / local / enum-constant-body class — no navigable FQN, so its
+                            // override edge cannot be named consistently on both sides; skip (symmetric
+                            // with jcma, which skips a method with no navigable declaring type).
+            }
+            String subDesc = memberDescriptor(method);
+            for (TypeElement ancestor : ancestors(enclosing)) {
+                for (Element member : ancestor.getEnclosedElements()) {
+                    if (member instanceof ExecutableElement cand && cand.getKind() == ElementKind.METHOD
+                            && elements.overrides(method, cand, enclosing)) {
+                        emit("OVERRIDE", subDesc, memberDescriptor(cand));
+                    }
+                }
+            }
+        }
+
+        /** The transitive supertype set of {@code type} (all ancestor classes/interfaces), as TypeElements. */
+        private Set<TypeElement> ancestors(TypeElement type) {
+            Set<TypeElement> out = new LinkedHashSet<>();
+            collectAncestors(type.asType(), out);
+            return out;
+        }
+
+        private void collectAncestors(TypeMirror t, Set<TypeElement> out) {
+            for (TypeMirror sup : types.directSupertypes(t)) {
+                if (sup instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te && out.add(te)) {
+                    collectAncestors(sup, out);
+                }
+            }
         }
 
         @Override

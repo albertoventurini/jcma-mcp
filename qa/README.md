@@ -18,6 +18,20 @@ For every declared type (top-level + nested, main + test), two dependency relati
 2. **Outgoing type references** — every type mentioned in its body: field/local/param/return/throws
    types, generic type arguments, `extends`/`implements`/`permits`, `new`, casts, `instanceof`,
    annotations, class literals, switch patterns.
+3. **Member references** (`MEMBERREF`) and **field references** (`FIELDREF`) — each call / constructor /
+   method-ref and each field / enum-constant use, as erased `declType#name(erasedParams)` / `declType#field`
+   descriptors keyed on the declaring type (with a `*_SYNTHETIC` slice for Lombok-generated members).
+4. **Method overrides** (`OVERRIDE`) — each overriding method → every **direct-ancestor** method it
+   overrides/implements, as a `subDesc → superDesc` pair of erased `declType#name(erasedParams)`
+   descriptors. The oracle uses javac `Elements.overrides` (transitive); jcma reuses its `resolve-file`
+   ancestor scan (name + erased-param match over direct ancestors), so an override that reaches its
+   target only through a non-redeclaring abstract intermediary is a jcma miss (safe-degrade). Partitions
+   on the declaring type of the overridden (super) method.
+5. **Type subtypes** (`SUBTYPE`) — each type → its direct subtypes/implementors. Unlike the other axes
+   (all from `resolve-file`), the jcma side is the **index-backed reverse-edge walk** (`jcma subtypes`,
+   the `find_subtypes` primitive), so it validates the actual tool. The oracle emits no SUBTYPE rows —
+   the truth set is its `SUPERTYPE` edges transposed, restricted to repo-declared super types (the
+   harness only queries repo types). Effectively intra-repo (subtypes are repo-declared).
 
 Both sides resolve at the **source level** and the comparison is over **erased type-element FQNs**
 (generics dropped), deduped, excluding primitives, `java.lang.Object`, and self-edges.

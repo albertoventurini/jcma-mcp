@@ -7,6 +7,7 @@ import com.github.javaparser.ParserConfiguration.LanguageLevel;
 import com.github.javaparser.Processor;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -666,6 +667,71 @@ public final class JavaParserEngine implements AnalysisEngine {
         return new ArrayList<>(out);
     }
 
+    /**
+     * Whole-file <em>override</em> extraction behind the QA {@code resolve-file} surface: for every
+     * method declared in {@code unit}, an {@code OVERRIDE} edge to each direct ancestor method it
+     * overrides / implements (same name + erased parameter list). Reuses the same {@code md.resolve()} +
+     * ancestor scan as {@link #addOverrides}, but carries <em>both</em> descriptors so the row is a
+     * self-contained {@code subDesc → superDesc} edge diffable against the javac oracle's
+     * {@code Elements.overrides} scan. Purely additive: it touches no shared type/member primitive, so
+     * the type and member axes are unaffected. Deduped per {@code (sub, super)}. A method whose
+     * declaration does not resolve safe-degrades to a {@code resolved=false} row keyed by its simple name.
+     */
+    public List<MethodOverride> resolveFileOverrides(ParsedUnit unit) {
+        return resolveFileOverrides(unit, Long.MAX_VALUE);
+    }
+
+    /** As above, bounded by an absolute wall-clock {@code deadlineNanos} ({@link System#nanoTime} basis). */
+    public List<MethodOverride> resolveFileOverrides(ParsedUnit unit, long deadlineNanos) {
+        Set<MethodOverride> out = new LinkedHashSet<>();
+        for (MethodDeclaration md : unit.cu().findAll(MethodDeclaration.class)) {
+            if (System.nanoTime() >= deadlineNanos) {
+                break; // budget exhausted — safe-degrade the tail (partial result, never wrong)
+            }
+            collectOverrides(md, out);
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * Append an {@code OVERRIDE subDesc → superDesc} edge for {@code md} to each direct ancestor method
+     * it overrides / implements — the same {@code md.resolve()} + {@code getAncestors(true)} + erased
+     * name/param match as {@link #addOverrides}, but carrying <em>both</em> the overriding method's
+     * descriptor and each overridden ancestor's, so the row is a self-contained edge. Guarded down to
+     * {@link Throwable}: a method whose declaration does not resolve contributes one
+     * {@code resolved=false} row keyed by its simple name (a safe-degraded miss, never a guessed
+     * descriptor), matching the oracle's silent skip of an unresolved method.
+     */
+    private void collectOverrides(MethodDeclaration md, Set<MethodOverride> out) {
+        if (!isNavigableType(md)) {
+            return;     // anonymous / local / enum-constant-body class — no navigable declaring-type
+                        // FQN, so its override edge can't be named consistently against the oracle
+                        // (which renders such a type's qualified name empty); skip on both sides.
+        }
+        try {
+            ResolvedMethodDeclaration rm = md.resolve();
+            String subDesc = memberDescriptor(rm);
+            String name = rm.getName();
+            int n = rm.getNumberOfParams();
+            for (ResolvedReferenceType ancestor : rm.declaringType().getAncestors(true)) {
+                ResolvedReferenceTypeDeclaration decl = ancestor.getTypeDeclaration().orElse(null);
+                if (decl == null) {
+                    continue;
+                }
+                for (ResolvedMethodDeclaration cand : decl.getDeclaredMethods()) {
+                    if (cand.getName().equals(name) && cand.getNumberOfParams() == n && sameParams(rm, cand)) {
+                        out.add(new MethodOverride(subDesc, memberDescriptor(cand), true));
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (DEBUG) {
+                t.printStackTrace();
+            }
+            out.add(new MethodOverride(md.getNameAsString(), md.getNameAsString(), false));
+        }
+    }
+
     /** The use-site kinds the member axis resolves: calls, ctors, method/ctor refs, and field/name accesses. */
     private static boolean isMemberUseSite(OccurrenceKind kind) {
         return switch (kind) {
@@ -886,6 +952,18 @@ public final class JavaParserEngine implements AnalysisEngine {
         } catch (Throwable t) {
             if (DEBUG) t.printStackTrace();
         }
+    }
+
+    /**
+     * True if {@code md} is a direct member of a <em>named</em>, FQN-bearing type (top-level or nested) —
+     * not an anonymous class, an enum-constant body, or a local class. Only such a method has a
+     * navigable declaring-type FQN for its override descriptor; the javac oracle renders the others'
+     * qualified name empty, so both sides skip them to keep the override edge set apples-to-apples.
+     */
+    private static boolean isNavigableType(MethodDeclaration md) {
+        return md.getParentNode().orElse(null) instanceof TypeDeclaration<?> td
+                && td.getFullyQualifiedName().isPresent()
+                && !(td instanceof ClassOrInterfaceDeclaration c && c.isLocalClassDeclaration());
     }
 
     /** True if two same-arity methods have erasure-equal parameter types (the override-match test). */

@@ -93,6 +93,24 @@ public final class Compare {
         // DECLARING type just like the member axis (`declaringType` splits on `#` for both forms).
         appendRelation(md, diffs, "FIELDREF", "Field references",
                 oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC");
+        // Override axis (OVERRIDE): the edge is `subDesc → superDesc`, both `Type#name(params)`. It
+        // partitions on the DECLARING type of the *super* method (the override target), so intra =
+        // the overridden method is a repo-declared type's — jcma's primary override-navigation signal.
+        appendRelation(md, diffs, "OVERRIDE", "Method overrides",
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, null);
+        // Subtype axis (SUBTYPE): the oracle emits no SUBTYPE rows — the truth set is its SUPERTYPE
+        // rows transposed (owner=super, dep=sub), restricted to repo-declared supers (the harness only
+        // queries repo types, so an external super's repo subtype is out of query scope). jcma's SUBTYPE
+        // rows are read straight from its tsv (the index reverse-edge walk). Effectively intra-repo:
+        // subtypes are repo-declared, so it partitions identity on the sub FQN.
+        List<String[]> oracleWithSubtypes = new ArrayList<>(oracleRows);
+        for (String[] r : oracleRows) {
+            if (r[0].equals("SUPERTYPE") && repoTypes.contains(r[2])) {
+                oracleWithSubtypes.add(new String[] {"SUBTYPE", r[2], r[1]});
+            }
+        }
+        appendRelation(md, diffs, "SUBTYPE", "Type subtypes",
+                oracleWithSubtypes, jcmaRows, repoTypes, Function.identity(), null);
 
         appendInferred(md, diffs, oracleRows, jcmaRows, repoTypes);
         appendPerf(md, perf);
@@ -317,6 +335,19 @@ public final class Compare {
         md.append("- **Field references** (`FIELDREF`): field and enum-constant uses, as `declType#field` ")
                 .append("descriptors keyed on the **declaring type** (an inherited field attributes to its ")
                 .append("declaring supertype). No read/write split, no type.\n");
+        md.append("- **Method overrides** (`OVERRIDE`): each overriding method → every direct ancestor ")
+                .append("method it overrides/implements, as a `subDesc → superDesc` pair of erased ")
+                .append("`declType#name(erasedParams)` descriptors. The oracle uses javac ")
+                .append("`Elements.overrides`; jcma reuses its `resolve-file` ancestor scan (name + ")
+                .append("erased-param match). Partitions on the **declaring type of the overridden ")
+                .append("(super) method** — intra = a repo-declared override target.\n");
+        md.append("- **Type subtypes** (`SUBTYPE`): each type → its direct subtypes/implementors, from ")
+                .append("jcma's **index-backed reverse-edge walk** (`find_subtypes`, driven by `jcma ")
+                .append("subtypes`), not `resolve-file`. The oracle emits no SUBTYPE rows — the truth ")
+                .append("set is its `SUPERTYPE` edges transposed, restricted to repo-declared super ")
+                .append("types (the harness only queries repo types, so an external super's repo ")
+                .append("subtype is out of query scope). Effectively **intra-repo**: subtypes are ")
+                .append("repo-declared.\n");
         md.append("- **Synthetic slice** (`*_SYNTHETIC`): uses of a Lombok-generated member — a getter/")
                 .append("setter/builder/generated-constructor with no source body. The member/field ")
                 .append("**headline is label-blind** (the base and `_SYNTHETIC` relations union, matched on ")

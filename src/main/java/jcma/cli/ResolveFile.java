@@ -2,6 +2,7 @@ package jcma.cli;
 
 import jcma.engine.JavaParserEngine;
 import jcma.engine.MemberDependency;
+import jcma.engine.MethodOverride;
 import jcma.engine.ParsedUnit;
 import jcma.engine.TypeDependency;
 import jcma.workspace.IndexLayout;
@@ -121,6 +122,18 @@ final class ResolveFile {
         for (MemberDependency m : members) {
             String relation = m.resolved() ? m.relation() : "UNRESOLVED";
             out.println(relation + "\t" + m.ownerFqn() + "\t" + m.descriptor());
+        }
+
+        // The override axis (OVERRIDE subDesc→superDesc: an overriding method → each direct ancestor
+        // method it overrides/implements), printed the same way (RELATION-keyed TSV, UNRESOLVED on a
+        // safe-degraded miss). A separate extractor from the type/member axes above; the oracle's
+        // Elements.overrides scan emits the same descriptor pair, so the two diff directly.
+        List<MethodOverride> overrides = new ArrayList<>(engine.resolveFileOverrides(unit, deadlineNanos));
+        overrides.sort(Comparator.comparing(MethodOverride::subDescriptor)
+                .thenComparing(MethodOverride::superDescriptor));
+        for (MethodOverride o : overrides) {
+            String relation = o.resolved() ? MethodOverride.OVERRIDE : "UNRESOLVED";
+            out.println(relation + "\t" + o.subDescriptor() + "\t" + o.superDescriptor());
         }
     }
 
