@@ -85,7 +85,7 @@ INDEX_INTERNAL=$(sed -n 's/.* LOC in \([0-9.]*\)s .*/\1/p' <<<"$INDEX_OUT")
 CP_JARS=$(sed -n 's/classpath: resolved \([0-9]*\) jar.*/\1/p' <<<"$INDEX_OUT")
 LOC_PER_S=$(awk "BEGIN{ if (${INDEX_INTERNAL:-0}>0) printf \"%d\", ${LOC:-0}/${INDEX_INTERNAL}; else print 0 }")
 
-# --- 2. repo-declared type FQNs (authoritative intra-repo partition) ---------------------------
+# --- 2. repo-declared type FQNs (authoritative in-repo partition) ------------------------------
 echo "qa: [2/5] enumerating repo types …"
 "$JCMA_BINARY" index-dump --symbols "$IDX" \
   | awk '$2 ~ /^(CLASS|INTERFACE|ENUM|RECORD|ANNOTATION)$/ { print $NF }' \

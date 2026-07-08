@@ -182,8 +182,8 @@ public final class Compare {
         md.append("## ").append(title).append("\n\n");
         md.append("| partition | oracle | jcma | matched | recall | precision |\n");
         md.append("|---|---|---|---|---|---|\n");
-        appendPartitionRow(md, "intra-repo", oIntra, jIntra);
-        appendPartitionRow(md, "external", oExt, jExt);
+        appendPartitionRow(md, "in-repo", oIntra, jIntra);
+        appendPartitionRow(md, "library", oExt, jExt);
         appendPartitionRow(md, "all", oracleAll, jcmaAll);
         AxisSummary syntheticSummary = null;
         if (syntheticLabel != null) {
@@ -199,7 +199,7 @@ public final class Compare {
 
         // Macro (per-owner mean) for the headline intra-repo partition.
         double[] macro = macroAverages(oIntra, jIntra);
-        md.append(String.format("Intra-repo **macro** (per-type mean): recall %.1f%%, precision %.1f%% "
+        md.append(String.format("In-repo **macro** (per-type mean): recall %.1f%%, precision %.1f%% "
                 + "over %d owner type(s).%n%n", macro[0] * 100, macro[1] * 100, (int) macro[2]));
 
         // Worst offenders (intra-repo), by total diff size, and the diff rows.
@@ -208,24 +208,24 @@ public final class Compare {
         for (Edge e : oIntra) {
             if (!jIntra.contains(e)) {
                 missByOwner.computeIfAbsent(e.owner(), k -> new ArrayList<>()).add(e.dep());
-                diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\tintra");
+                diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\tin-repo");
             }
         }
         for (Edge e : jIntra) {
             if (!oIntra.contains(e)) {
                 extraByOwner.computeIfAbsent(e.owner(), k -> new ArrayList<>()).add(e.dep());
-                diffs.add(relation + "\tEXTRA\t" + e.owner() + "\t" + e.dep() + "\tintra");
+                diffs.add(relation + "\tEXTRA\t" + e.owner() + "\t" + e.dep() + "\tin-repo");
             }
         }
         // External diffs to the diff file too (not headlined, but spot-checkable).
         for (Edge e : oExt) {
             if (!jExt.contains(e)) {
-                diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\texternal");
+                diffs.add(relation + "\tMISS\t" + e.owner() + "\t" + e.dep() + "\tlibrary");
             }
         }
         for (Edge e : jExt) {
             if (!oExt.contains(e)) {
-                diffs.add(relation + "\tEXTRA\t" + e.owner() + "\t" + e.dep() + "\texternal");
+                diffs.add(relation + "\tEXTRA\t" + e.owner() + "\t" + e.dep() + "\tlibrary");
             }
         }
 
@@ -254,11 +254,11 @@ public final class Compare {
      */
     private static void appendOverview(StringBuilder md, List<AxisSummary> axes) {
         md.append("## Overview\n\n");
-        md.append("Per-axis micro recall/precision at a glance — **intra-repo** (jcma's headline ")
-                .append("correctness signal) and **external** (classpath-dependent). Macro means, worst ")
+        md.append("Per-axis micro recall/precision at a glance — **in-repo** (jcma's headline ")
+                .append("correctness signal) and **library** (classpath-dependent). Macro means, worst ")
                 .append("offenders, and the full per-type divergence list are in the detailed sections ")
                 .append("below and the `*-diffs.tsv`.\n\n");
-        md.append("| axis | intra R | intra P | ext R | ext P |\n");
+        md.append("| axis | in-repo R | in-repo P | lib R | lib P |\n");
         md.append("|---|---|---|---|---|\n");
         for (AxisSummary a : axes) {
             appendOverviewRow(md, a);
@@ -306,20 +306,20 @@ public final class Compare {
                 .append("are **not** part of the headline recall above.\n\n");
         md.append("| partition | inferred-only (oracle) | jcma also reports | coverage |\n");
         md.append("|---|---|---|---|\n");
-        appendInferredRow(md, "intra-repo", intraOnly, jcmaTyperef);
-        appendInferredRow(md, "external", extOnly, jcmaTyperef);
+        appendInferredRow(md, "in-repo", intraOnly, jcmaTyperef);
+        appendInferredRow(md, "library", extOnly, jcmaTyperef);
         md.append("\n");
 
         if (intraOnly.isEmpty()) {
-            md.append("No intra-repo inferred-only dependencies.\n\n");
+            md.append("No in-repo inferred-only dependencies.\n\n");
             return;
         }
         Map<String, List<String>> byOwner = new TreeMap<>();
         for (Edge e : intraOnly) {
             byOwner.computeIfAbsent(e.owner(), k -> new ArrayList<>()).add(e.dep());
-            diffs.add("TYPEREF_INFERRED\tINFERRED_ONLY\t" + e.owner() + "\t" + e.dep() + "\tintra");
+            diffs.add("TYPEREF_INFERRED\tINFERRED_ONLY\t" + e.owner() + "\t" + e.dep() + "\tin-repo");
         }
-        md.append("Intra-repo inferred-only dependencies (owner → inferred dep):\n\n");
+        md.append("In-repo inferred-only dependencies (owner → inferred dep):\n\n");
         md.append("| owner | inferred-only deps |\n|---|---|\n");
         for (Map.Entry<String, List<String>> en : byOwner.entrySet()) {
             md.append("| `").append(shorten(en.getKey())).append("` | ")
@@ -341,14 +341,14 @@ public final class Compare {
         owners.addAll(missByOwner.keySet());
         owners.addAll(extraByOwner.keySet());
         if (owners.isEmpty()) {
-            md.append("No intra-repo divergences. ✅\n\n");
+            md.append("No in-repo divergences. ✅\n\n");
             return;
         }
         List<String> ranked = new ArrayList<>(owners);
         ranked.sort(Comparator.comparingInt((String o) ->
                 missByOwner.getOrDefault(o, List.of()).size()
                         + extraByOwner.getOrDefault(o, List.of()).size()).reversed());
-        md.append("Worst intra-repo offenders (misses = oracle−jcma, extras = jcma−oracle):\n\n");
+        md.append("Worst in-repo offenders (misses = oracle−jcma, extras = jcma−oracle):\n\n");
         md.append("| owner | misses | extras |\n|---|---|---|\n");
         for (String o : limit(ranked, 15)) {
             md.append("| `").append(shorten(o)).append("` | ")
@@ -399,7 +399,7 @@ public final class Compare {
         md.append("- **Member references** (`MEMBERREF`): method calls, the member side of method ")
                 .append("references, and constructors (`new X(..)` / `X::new`, as `declType#<init>(...)`), ")
                 .append("all erased `declType#name(erasedParams)` descriptors (overloads stay distinct). ")
-                .append("Intra/external partitions on the **declaring type**.\n");
+                .append("In-repo/library partitions on the **declaring type**.\n");
         md.append("- **Field references** (`FIELDREF`): field and enum-constant uses, as `declType#field` ")
                 .append("descriptors keyed on the **declaring type** (an inherited field attributes to its ")
                 .append("declaring supertype). No read/write split, no type.\n");
@@ -408,13 +408,13 @@ public final class Compare {
                 .append("`declType#name(erasedParams)` descriptors. The oracle uses javac ")
                 .append("`Elements.overrides`; jcma reuses its `resolve-file` ancestor scan (name + ")
                 .append("erased-param match). Partitions on the **declaring type of the overridden ")
-                .append("(super) method** — intra = a repo-declared override target.\n");
+                .append("(super) method** — in-repo = a repo-declared override target.\n");
         md.append("- **Type subtypes** (`SUBTYPE`): each type → its direct subtypes/implementors, from ")
                 .append("jcma's **index-backed reverse-edge walk** (`find_subtypes`, driven by `jcma ")
                 .append("subtypes`), not `resolve-file`. The oracle emits no SUBTYPE rows — the truth ")
                 .append("set is its `SUPERTYPE` edges transposed, restricted to repo-declared super ")
-                .append("types (the harness only queries repo types, so an external super's repo ")
-                .append("subtype is out of query scope). Effectively **intra-repo**: subtypes are ")
+                .append("types (the harness only queries repo types, so a library super's repo ")
+                .append("subtype is out of query scope). Effectively **in-repo**: subtypes are ")
                 .append("repo-declared.\n");
         md.append("- **Synthetic slice** (`*_SYNTHETIC`): uses of a Lombok-generated member — a getter/")
                 .append("setter/builder/generated-constructor with no source body. The member/field ")
@@ -422,9 +422,9 @@ public final class Compare {
                 .append("`(owner, descriptor)`), so a synthetic-vs-real disagreement on a byte-identical ")
                 .append("member is a *slice* difference, never a phantom headline miss. The `synthetic` ")
                 .append("partition row scores jcma's synthetic-labeled uses against the oracle's; it is a ")
-                .append("subset of intra-repo.\n");
-        md.append("- **Intra-repo** = the dependency is a repo-declared type; this is jcma's primary ")
-                .append("correctness signal. **External** resolution depends on classpath completeness ")
+                .append("subset of in-repo.\n");
+        md.append("- **In-repo** = the dependency is a repo-declared type; this is jcma's primary ")
+                .append("correctness signal. **Library** resolution depends on classpath completeness ")
                 .append("and is reported separately.\n");
         md.append("- A jcma **miss** (oracle has it, jcma doesn't) is the safe-degrading mode; a jcma ")
                 .append("**extra** (jcma has it, oracle doesn't) is the one to scrutinise. See the ")

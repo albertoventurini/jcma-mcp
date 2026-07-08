@@ -11,7 +11,7 @@ the numbers, then use the decision path below to turn each divergence into a ver
 ## What you get
 
 - **`<repo>-report.md`** opens with a compact **Overview** table (per-axis micro recall/precision,
-  intra + external), then one detailed section per axis (micro + macro, worst offenders), then the
+  in-repo + library), then one detailed section per axis (micro + macro, worst offenders), then the
   inferred-only category and performance. The Overview is the dashboard; the detailed sections and
   the diffs file are where you investigate.
 - **`<repo>-diffs.tsv`** — every per-type divergence as `relation  MISS|EXTRA  owner  dep
@@ -31,9 +31,9 @@ the report defines each axis precisely; this is the *interpretation*, not a rest
   lowers precision and is the **silent-wrong** mode — the one to scrutinise, because an agent would
   act on a wrong edge. Precision extras are where the real bugs hide; recall misses are mostly
   contract boundaries.
-- **intra-repo** (the dep is a repo-declared type) is jcma's headline correctness signal.
-  **external** (JDK/library) depends on classpath completeness and is reported separately — a low
-  external number is usually a classpath gap, not a resolver defect.
+- **in-repo** (the dep is a repo-declared type) is jcma's headline correctness signal.
+  **library** (JDK/dependency) depends on classpath completeness and is reported separately — a low
+  library number is usually a classpath gap, not a resolver defect.
 - **micro** (Overview + the detailed partition rows) pools all pairs; **macro** (per-type mean, in
   each detailed section) surfaces whether misses concentrate in a few pathological types or spread
   thin. A big micro/macro gap means "a handful of owners dominate" — go read those owners.
@@ -63,9 +63,9 @@ territory:**
    simply absent from jcma's set. This is the *designed* failure mode: nothing wrong emitted, just
    nothing. Tolerable. A cluster of these on one owner (see the "never emitted" coverage line + the
    macro number) can indicate a whole-file degradation worth a look, but individually they are fine.
-4. **Classpath gap (external)** — an external miss where the dep's jar wasn't on the resolved
+4. **Classpath gap (library)** — a library miss where the dep's jar wasn't on the resolved
    classpath, so neither side can fully attribute it (or only the oracle can, via a transitive jar).
-   Read it off the **external** partition; it says nothing about intra-repo correctness. Fix the
+   Read it off the **library** partition; it says nothing about in-repo correctness. Fix the
    classpath, not the resolver.
 5. **Inferred-only (out of contract)** — the dep appears in the oracle *only* through an inferred
    position: a `var` local or an implicit lambda parameter, where the type name is never written in
@@ -74,7 +74,7 @@ territory:**
    "Inferred-only" section with ~0% coverage *by design*. Confirm the position really is inferred
    (empty source span, the literal `var`, or a lambda param-name token) and move on. Making these
    resolve is a deliberate index change, not a resolver fix.
-6. **Real jcma miss** — a *written* intra-repo dependency jcma should have resolved but didn't, and
+6. **Real jcma miss** — a *written* in-repo dependency jcma should have resolved but didn't, and
    resolve did **not** throw (so it's not a plain safe-degrade — jcma resolved to the wrong thing or
    skipped the node). This is a genuine recall bug. Uncommon, but the recall misses worth fixing.
 
@@ -107,11 +107,11 @@ Two divergence classes recur across repos and are worth internalising as the neu
 
 What a healthy vs suspicious result looks like, axis by axis:
 
-- **Supertypes** (`extends`/`implements`). Intra should be very high — direct supertypes are written
-  in source and easy to resolve; a real intra miss here is a genuine resolver bug. External recall
+- **Supertypes** (`extends`/`implements`). In-repo should be very high — direct supertypes are written
+  in source and easy to resolve; a real in-repo miss here is a genuine resolver bug. Library recall
   drops with classpath completeness (library supertypes), which is expected, not alarming.
-- **Type references** (written). The headline recall axis. Intra misses that survive after removing
-  inferred-only should be near zero on a healthy repo; if intra precision dips, hunt oracle
+- **Type references** (written). The headline recall axis. In-repo misses that survive after removing
+  inferred-only should be near zero on a healthy repo; if in-repo precision dips, hunt oracle
   artifacts first (the oracle under-counting a written position), then real extras.
 - **Members** (calls + constructors + method refs). The usual miss is a **builder-method** or
   fluent-chain call where the receiver type resolves but the specific overload descriptor doesn't —
@@ -124,10 +124,10 @@ What a healthy vs suspicious result looks like, axis by axis:
 - **Overrides.** The oracle uses javac `Elements.overrides` (**transitive**); jcma reuses its
   `resolve-file` **direct-ancestor** scan. So an override that reaches its target only through a
   non-redeclaring abstract intermediary is a jcma miss **by construction** — a safe-degrade, not a
-  bug. Expect external override recall to be low (overriding library methods); focus on intra.
+  bug. Expect library override recall to be low (overriding library methods); focus on in-repo.
 - **Subtypes.** The one axis driven by the **index reverse-edge walk** (`find_subtypes`), not
   `resolve-file`, so it validates the actual tool. The oracle set is its supertype edges transposed,
-  restricted to repo-declared supers — effectively intra-repo. A subtype miss means the reverse edge
+  restricted to repo-declared supers — effectively in-repo. A subtype miss means the reverse edge
   wasn't indexed; a subtype extra means a spurious reverse edge, which is the one to scrutinise.
 - **Synthetic** (Lombok-generated members). Only populated on a repo that uses Lombok (the harness
   passes `--lombok` when it finds the jar; otherwise the slice is empty by construction). A healthy

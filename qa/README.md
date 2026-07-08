@@ -31,7 +31,7 @@ For every declared type (top-level + nested, main + test), two dependency relati
    (all from `resolve-file`), the jcma side is the **index-backed reverse-edge walk** (`jcma subtypes`,
    the `find_subtypes` primitive), so it validates the actual tool. The oracle emits no SUBTYPE rows —
    the truth set is its `SUPERTYPE` edges transposed, restricted to repo-declared super types (the
-   harness only queries repo types). Effectively intra-repo (subtypes are repo-declared).
+   harness only queries repo types). Effectively in-repo (subtypes are repo-declared).
 
 Both sides resolve at the **source level** and the comparison is over **erased type-element FQNs**
 (generics dropped), deduped, excluding primitives, `java.lang.Object`, and self-edges.
@@ -51,8 +51,8 @@ headline recall.
   resolution), attributed to the enclosing type. (jcma has no single "dependencies of X" surface;
   `resolve-file` is that surface, added for this QA.)
 
-Results are partitioned **intra-repo** (the dependency is a repo-declared type — jcma's primary
-correctness signal) vs **external** (JDK/library — classpath-dependent, reported separately).
+Results are partitioned **in-repo** (the dependency is a repo-declared type — jcma's primary
+correctness signal) vs **library** (JDK/dependency — classpath-dependent, reported separately).
 
 ## Run it
 
@@ -65,7 +65,7 @@ Outputs (under `qa/out/`, `<repo>` = the repo's directory name):
 
 | file | contents |
 |---|---|
-| `<repo>-report.md` | the summary: coverage, per-relation recall/precision (intra/external, micro+macro), worst offenders, performance |
+| `<repo>-report.md` | the summary: coverage, per-relation recall/precision (in-repo/library, micro+macro), worst offenders, performance |
 | `<repo>-diffs.tsv` | every per-type divergence (`relation`, `MISS`/`EXTRA`, `owner`, `dep`, `partition`) — for spot-checking |
 | `<repo>-oracle.tsv` / `<repo>-jcma.tsv` | the raw dependency sets each side produced |
 
@@ -103,7 +103,7 @@ jcma miss / real jcma extra / oracle artifact / classpath gap / inferred-only).
 - The per-file `resolve-file` invocation pays a cold engine + jar-solver start each call; the harness
   reports that per-file latency. A warm session (one process) would amortise it — out of scope here,
   where one-shot per-file keeps the harness simple and the timing per-type honest.
-- The **intra-repo partition** uses the index's declared type symbols as the repo-type set. This is
+- The **in-repo partition** uses the index's declared type symbols as the repo-type set. This is
   exact when those are all repo-owned (e.g. tiko). For a repo where jcma's index also records library
-  type symbols (jcma's own repo does), "intra" will include some library deps — read the **all**
+  type symbols (jcma's own repo does), "in-repo" will include some library deps — read the **all**
   partition as the headline there. Partitioning off the source-root paths instead is a follow-up.
