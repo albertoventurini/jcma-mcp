@@ -58,7 +58,7 @@ class CompareOverrideAxisTest {
         String md = Files.readString(report);
         assertTrue(md.contains("## Method overrides"), "expected a Method overrides section:\n" + md);
         // Intra partition: oracle=2 (onto Shape, Base), jcma=1 (onto Shape), matched=1.
-        assertTrue(md.contains("| intra-repo | 2 | 1 | 1 | 50.0% | 100.0% |"),
-                "expected the intra override partition row; report was:\n" + md);
+        assertTrue(md.contains("| in-repo | 2 | 1 | 1 | 50.0% | 100.0% |"),
+                "expected the in-repo override partition row; report was:\n" + md);
     }
 }

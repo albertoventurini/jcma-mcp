@@ -64,7 +64,7 @@ class CompareSubtypeAxisTest {
         String md = Files.readString(report);
         assertTrue(md.contains("## Type subtypes"), "expected a Type subtypes section:\n" + md);
         // Inverted oracle set = 3 (external ArrayList→Ext excluded); jcma = 3; matched = 3.
-        assertTrue(md.contains("| intra-repo | 3 | 3 | 3 | 100.0% | 100.0% |"),
-                "expected the intra subtype partition row (external super excluded); report was:\n" + md);
+        assertTrue(md.contains("| in-repo | 3 | 3 | 3 | 100.0% | 100.0% |"),
+                "expected the in-repo subtype partition row (external super excluded); report was:\n" + md);
     }
 }
