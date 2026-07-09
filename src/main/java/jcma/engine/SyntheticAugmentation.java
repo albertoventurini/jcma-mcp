@@ -10,10 +10,12 @@ import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -105,7 +107,29 @@ public final class SyntheticAugmentation extends Processor {
                 members.add(new MemberSig(cd.getNameAsString(), cd.getParameters().size()));
             }
         }
-        return new TypeContext(td.getNameAsString(), simpleAnnotations(td.getAnnotations()), fields, members, imports);
+        boolean isRecord = false;
+        List<FieldInfo> components = List.of();
+        if (td instanceof RecordDeclaration rd) {
+            // A record's components are Parameters, not FieldDeclarations — absent from getMembers(), so
+            // they must be captured here (the index/resolve asymmetry the plan calls out).
+            isRecord = true;
+            List<FieldInfo> comps = new ArrayList<>();
+            for (Parameter p : rd.getParameters()) {
+                comps.add(new FieldInfo(p.getNameAsString(), p.getType().asString(), false, true,
+                        simpleAnnotations(p.getAnnotations())));
+            }
+            components = comps;
+            // A compact canonical constructor has no explicit parameters; register it at component arity
+            // so the record provider yields to it (a full canonical ctor is a ConstructorDeclaration,
+            // already captured above).
+            for (BodyDeclaration<?> m : rd.getMembers()) {
+                if (m instanceof CompactConstructorDeclaration) {
+                    members.add(new MemberSig(rd.getNameAsString(), comps.size()));
+                }
+            }
+        }
+        return new TypeContext(td.getNameAsString(), simpleAnnotations(td.getAnnotations()), fields,
+                members, imports, isRecord, components);
     }
 
     /** Inject one synthetic member into {@code td}, marking the created node with {@link #SYNTHETIC}. */

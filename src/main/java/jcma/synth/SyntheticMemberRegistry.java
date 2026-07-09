@@ -38,20 +38,25 @@ public final class SyntheticMemberRegistry {
         return new SyntheticMemberRegistry(List.of());
     }
 
-    /** The default registry: Lombok support only. */
+    /** A registry over just Lombok support (retained for the Lombok-focused tests). */
     public static SyntheticMemberRegistry lombok() {
         return new SyntheticMemberRegistry(List.of(new LombokProvider()));
     }
 
+    /** All built-in providers: Lombok generator support + record language-implicit members. */
+    public static SyntheticMemberRegistry builtins() {
+        return new SyntheticMemberRegistry(List.of(new LombokProvider(), new RecordProvider()));
+    }
+
     /**
-     * The registry core wires by default — {@link #lombok()} unless synthesis is switched off via
+     * The registry core wires by default — {@link #builtins()} unless synthesis is switched off via
      * {@code -Djcma.synthetic=off} (or {@code JCMA_SYNTHETIC=off}). The one deactivation switch, read
      * identically by the index and resolve halves so they never disagree on what to synthesize.
      */
     public static SyntheticMemberRegistry defaultRegistry() {
         String v = System.getProperty("jcma.synthetic",
                 System.getenv().getOrDefault("JCMA_SYNTHETIC", "on"));
-        return v.equalsIgnoreCase("off") || v.equalsIgnoreCase("false") ? disabled() : lombok();
+        return v.equalsIgnoreCase("off") || v.equalsIgnoreCase("false") ? disabled() : builtins();
     }
 
     /** Whether any provider is active. A disabled registry returns {@code false}. */

@@ -97,6 +97,23 @@ class SyntheticIndexTest {
     }
 
     @Test
+    void recordSynthesizesAccessorsAndCanonicalConstructor() throws IOException {
+        Path point = Path.of("src/test/resources/fixtures/indexer/com/example/shapes/Point.java");
+        FileIndex fi = indexer.indexFile(0, point);
+        Map<String, Symbol> byMoniker = byMoniker(fi);
+        String pkg = "com/example/shapes/";
+
+        Symbol x = require(byMoniker, pkg + "Point#x().");
+        assertEquals(SymbolKind.METHOD, x.kind());
+        assertTrue(x.isSynthetic(), "record accessor carries the SYNTHETIC flag");
+        assertTrue(byMoniker.containsKey(pkg + "Point#y()."), "an accessor per component");
+
+        Symbol ctor = require(byMoniker, pkg + "Point#<init>(int,int).");
+        assertEquals(SymbolKind.CONSTRUCTOR, ctor.kind());
+        assertTrue(ctor.isSynthetic(), "canonical constructor carries the SYNTHETIC flag");
+    }
+
+    @Test
     void disabledRegistrySynthesizesNothing() throws IOException {
         Indexer off = new Indexer(jcma.obs.Metrics.noop(), SyntheticMemberRegistry.disabled());
         FileIndex fi = off.indexFile(0, ORDER);

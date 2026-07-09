@@ -14,6 +14,7 @@ import com.github.javaparser.ast.body.AnnotationDeclaration;
 import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
@@ -350,12 +351,23 @@ public final class StructuralParser {
     private Outline outlineOf(TypeDeclaration<?> td) {
         List<Outline> children = new ArrayList<>();
         if (td instanceof RecordDeclaration record) {
-            // Record components become FIELD symbols (the implicit canonical constructor is not emitted).
-            // A component is implicitly final; its FIELD signature carries its textual type.
+            // Record components become FIELD symbols. A component is implicitly final; its FIELD
+            // signature carries its textual type.
             for (Parameter component : record.getParameters()) {
                 children.add(leaf(Outline.Kind.FIELD, component.getNameAsString(),
                         component.getType().asString(), List.of(),
                         annotationsOf(component), List.of("final"), component));
+            }
+            // A compact canonical constructor (`R { … }`) is otherwise skipped by addMember; emit it as a
+            // CONSTRUCTOR child at component arity so it is a real symbol and the synthetic canonical ctor
+            // yields to it (a full canonical ctor is a plain ConstructorDeclaration, handled by addMember).
+            List<String> componentTypes = paramTypes(record.getParameters());
+            for (BodyDeclaration<?> member : record.getMembers()) {
+                if (member instanceof CompactConstructorDeclaration compact) {
+                    children.add(leaf(Outline.Kind.CONSTRUCTOR, compact.getNameAsString(),
+                            localSig("<init>", componentTypes), componentTypes,
+                            annotationsOf(compact), modifiersOf(compact), compact));
+                }
             }
         }
         if (td instanceof EnumDeclaration enumDecl) {

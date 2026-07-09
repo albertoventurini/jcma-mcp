@@ -287,19 +287,29 @@ public final class Indexer {
 
     /** The neutral {@link TypeContext} for a type {@link Outline} (its annotations, fields, members, imports). */
     private static TypeContext typeContext(Outline type, List<String> imports) {
+        boolean isRecord = type.kind() == Outline.Kind.RECORD;
         List<FieldInfo> fields = new ArrayList<>();
         List<MemberSig> members = new ArrayList<>();
+        List<FieldInfo> components = new ArrayList<>();
         for (Outline child : type.children()) {
             switch (child.kind()) {
-                case FIELD -> fields.add(new FieldInfo(child.name(),
-                        child.signature() == null ? "Object" : child.signature(),
-                        child.modifiers().contains("static"), child.modifiers().contains("final"),
-                        child.annotations()));
+                case FIELD -> {
+                    FieldInfo f = new FieldInfo(child.name(),
+                            child.signature() == null ? "Object" : child.signature(),
+                            child.modifiers().contains("static"), child.modifiers().contains("final"),
+                            child.annotations());
+                    fields.add(f);
+                    // A record forbids non-component instance fields, so its non-static FIELDs are its
+                    // components, in declared order (they lead the child list, ahead of body members).
+                    if (isRecord && !f.isStatic()) {
+                        components.add(f);
+                    }
+                }
                 case METHOD, CONSTRUCTOR -> members.add(new MemberSig(child.name(), child.paramTypes().size()));
                 default -> { /* nested types / enum constants don't gate synthesis */ }
             }
         }
-        return new TypeContext(type.name(), type.annotations(), fields, members, imports);
+        return new TypeContext(type.name(), type.annotations(), fields, members, imports, isRecord, components);
     }
 
     /**
