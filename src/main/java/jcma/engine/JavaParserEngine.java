@@ -297,9 +297,14 @@ public final class JavaParserEngine implements AnalysisEngine {
             return Optional.empty();
         }
         try {
-            ResolvedMethodLikeDeclaration d = node instanceof MethodCallExpr m
-                    ? m.resolve()
-                    : ((ObjectCreationExpr) node).resolve();
+            // Route through the record fallback too, so go-to-def at a cross-file record accessor / ctor
+            // call lands on the record's synthetic index node (a RecordImplicitMember → synthetic target).
+            Object d = node instanceof MethodCallExpr m
+                    ? resolveCallOrRecord(m)
+                    : resolveInstantiationOrRecord((ObjectCreationExpr) node);
+            if (d instanceof RecordImplicitMember impl) {
+                return Optional.of(describeRecordImplicit(impl));
+            }
             return Optional.ofNullable(syntheticTarget(d));
         } catch (Throwable t) {
             if (DEBUG) t.printStackTrace();
@@ -388,8 +393,8 @@ public final class JavaParserEngine implements AnalysisEngine {
     /** The committed-role kinds: each denotes exactly one thing, so resolution either binds or misses. */
     private Object resolveCommitted(Occurrences.Occ o) {
         return switch (o.kind()) {
-            case CALL          -> ((MethodCallExpr) o.node()).resolve();
-            case INSTANTIATION -> ((ObjectCreationExpr) o.node()).resolve();
+            case CALL          -> resolveCallOrRecord((MethodCallExpr) o.node());
+            case INSTANTIATION -> resolveInstantiationOrRecord((ObjectCreationExpr) o.node());
             case METHOD_REF    -> ((MethodReferenceExpr) o.node()).resolve();
             case TYPE_REF      -> resolveTypeRef((ClassOrInterfaceType) o.node());
             case ANNOTATION    -> ((AnnotationExpr) o.node()).resolve();
@@ -455,6 +460,183 @@ public final class JavaParserEngine implements AnalysisEngine {
         } catch (Throwable stockFailed) {
             return resolveViaScope(type);
         }
+    }
+
+    // ---------------------------------------------------------------- record implicit-member fallback
+
+    /**
+     * Marker for a Java record's language-mandated <b>implicit</b> member — a component accessor or the
+     * canonical constructor — that the engine hand-resolved because JavaSymbolSolver cannot materialize it
+     * cross-file (the record's source CU is parsed resolver-less; see {@code RecordResolutionCanaryTest}).
+     * Carries the facts {@link #describe}/{@link #resolveMember} need: the record's own AST (its FQN +
+     * source site), the member name (a component name; the record's own name for a constructor), whether
+     * it is the constructor, the component types as <em>written</em> (generics-erased — the moniker key,
+     * byte-identical to {@link jcma.synth.RecordProvider}'s index node) and <em>FQN</em>-erased (the QA
+     * descriptor key, byte-identical to the javac oracle).
+     */
+    private record RecordImplicitMember(RecordDeclaration record, String name, boolean constructor,
+            List<String> writtenParams, List<String> fqnParams) {}
+
+    /**
+     * Resolve a method call, falling back to the record accessor fallback when JavaSymbolSolver's native
+     * resolve throws (the cross-file record-member crash). Only a genuine miss (no record fallback)
+     * rethrows the original failure, so a non-record miss safe-degrades exactly as before.
+     */
+    private Object resolveCallOrRecord(MethodCallExpr call) {
+        try {
+            return call.resolve();
+        } catch (Throwable nativeFailed) {
+            Object fallback = synthetics.isEnabled() ? recordAccessorFallback(call) : null;
+            if (fallback != null) {
+                return fallback;
+            }
+            throw rethrow(nativeFailed);
+        }
+    }
+
+    /** As {@link #resolveCallOrRecord}, for {@code new R(..)} → the record's canonical constructor. */
+    private Object resolveInstantiationOrRecord(ObjectCreationExpr oce) {
+        try {
+            return oce.resolve();
+        } catch (Throwable nativeFailed) {
+            RecordImplicitMember impl = synthetics.isEnabled() ? recordCtorFallback(oce) : null;
+            if (impl != null) {
+                return impl;
+            }
+            throw rethrow(nativeFailed);
+        }
+    }
+
+    /**
+     * A {@code scope.name()} whose native resolve threw the cross-file record crash → the member it denotes,
+     * hand-resolved from the scope's record type. Returns a {@link RecordImplicitMember} for a component
+     * accessor the record does not explicitly declare; the <em>real</em> {@link ResolvedMethodDeclaration}
+     * when the record wrote its own accessor of that name (native resolve of the record crashes even for its
+     * explicit accessor, but resolving that explicit declaration <em>directly</em> does not need the implicit
+     * members that crash — yield-to-real, plain {@code MEMBERREF}); {@code null} otherwise (a precision-
+     * preserving miss → the original failure is rethrown by the caller).
+     */
+    private Object recordAccessorFallback(MethodCallExpr call) {
+        if (call.getScope().isEmpty() || !call.getArguments().isEmpty()) {
+            return null; // only a scoped, no-arg call can be a record component accessor
+        }
+        RecordDeclaration rd = resolveRecordType(call.getScope().get());
+        if (rd == null) {
+            return null;
+        }
+        String name = call.getNameAsString();
+        MethodDeclaration explicit = explicitAccessor(rd, name);
+        if (explicit != null) {
+            // The real, written accessor. Wrapping the declaration with the engine's own solver (rather
+            // than calling explicit.resolve(), which routes through the record CU's absent resolver and
+            // re-crashes) yields a ResolvedMethodDeclaration that flows through the normal MEMBERREF path.
+            try {
+                return new com.github.javaparser.symbolsolver.javaparsermodel.declarations
+                        .JavaParserMethodDeclaration(explicit, typeSolver);
+            } catch (Throwable t) {
+                return null; // couldn't bind the explicit member → rethrow the original miss
+            }
+        }
+        boolean isComponent = rd.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name));
+        return isComponent ? new RecordImplicitMember(rd, name, false, List.of(), List.of()) : null;
+    }
+
+    /**
+     * A {@code new R(args)} that failed to resolve natively → the record's canonical constructor, if
+     * {@code R} is a record with no written canonical ctor (compact or full) and {@code args} arity matches
+     * the component count. The component types are erased twice — generics-only (the moniker key) and to
+     * FQN (the QA descriptor key) — the latter via {@link #erasedComponentType}, which resolves each
+     * component's type through the engine's own solver (never the record CU's absent resolver).
+     */
+    private RecordImplicitMember recordCtorFallback(ObjectCreationExpr oce) {
+        RecordDeclaration rd = resolveRecordTypeRef(oce.getType());
+        if (rd == null) {
+            return null;
+        }
+        List<Parameter> comps = rd.getParameters();
+        if (oce.getArguments().size() != comps.size() || declaresCanonicalCtor(rd)) {
+            return null; // not the canonical arity, or a written canonical ctor to yield to
+        }
+        List<String> written = new ArrayList<>();
+        List<String> fqn = new ArrayList<>();
+        for (Parameter comp : comps) {
+            written.add(Signatures.eraseGenerics(comp.getType().asString()));
+            fqn.add(erasedComponentType(comp));
+        }
+        return new RecordImplicitMember(rd, rd.getNameAsString(), true, written, fqn);
+    }
+
+    /**
+     * The record whose instance is {@code scope}, or {@code null}. A {@code new R(..)} scope resolves the
+     * created <em>type</em> directly (side-stepping the record-ctor resolution that itself crashes); any
+     * other scope's type is computed in the caller's resolver context (which works — the crash is only
+     * when JavaParser reaches into the record's own resolver-less CU for an implicit member).
+     */
+    private RecordDeclaration resolveRecordType(Expression scope) {
+        if (scope instanceof ObjectCreationExpr oce) {
+            return resolveRecordTypeRef(oce.getType());
+        }
+        try {
+            com.github.javaparser.resolution.types.ResolvedType rt = scope.calculateResolvedType();
+            return rt.isReferenceType()
+                    ? recordDeclOf(rt.asReferenceType().getTypeDeclaration().orElse(null))
+                    : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** The record a type node refers to, or {@code null} — via {@link #resolveTypeDecl} (record-nesting-safe). */
+    private RecordDeclaration resolveRecordTypeRef(ClassOrInterfaceType type) {
+        return recordDeclOf(resolveTypeDecl(type));
+    }
+
+    /** The {@link RecordDeclaration} AST behind a resolved type declaration, or {@code null} (not a source record). */
+    private static RecordDeclaration recordDeclOf(ResolvedTypeDeclaration decl) {
+        if (!(decl instanceof AssociableToAST associable)) {
+            return null;
+        }
+        return associable.toAst().orElse(null) instanceof RecordDeclaration rd ? rd : null;
+    }
+
+    /** The explicit 0-arg accessor {@code rd} declares named {@code name} (the yield-to-real case), or {@code null}. */
+    private static MethodDeclaration explicitAccessor(RecordDeclaration rd, String name) {
+        return rd.getMethods().stream()
+                .filter(m -> m.getNameAsString().equals(name) && m.getParameters().isEmpty())
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** True if {@code rd} writes its own canonical constructor — compact form, or a full ctor at component arity. */
+    private static boolean declaresCanonicalCtor(RecordDeclaration rd) {
+        int arity = rd.getParameters().size();
+        boolean compact = rd.getMembers().stream()
+                .anyMatch(m -> m instanceof com.github.javaparser.ast.body.CompactConstructorDeclaration);
+        boolean full = rd.getConstructors().stream().anyMatch(c -> c.getParameters().size() == arity);
+        return compact || full;
+    }
+
+    /**
+     * A record component's declared type, erased to its FQN (the QA descriptor contract) — resolved through
+     * the engine's own {@link #typeSolver} via {@code convertToUsage}, which uses the passed solver + the
+     * component node's lexical context (imports) and so never routes through the record CU's absent
+     * SymbolResolver (the crash path the native member resolve hit).
+     */
+    private String erasedComponentType(Parameter comp) {
+        com.github.javaparser.resolution.types.ResolvedType t =
+                JavaParserFacade.get(typeSolver).convertToUsage(comp.getType());
+        return erasedParam(t);
+    }
+
+    /** Rethrow a guarded failure preserving its type ({@link RuntimeException}/{@link Error}), else wrap it. */
+    private static RuntimeException rethrow(Throwable t) {
+        if (t instanceof RuntimeException re) {
+            return re;
+        }
+        if (t instanceof Error err) {
+            throw err;
+        }
+        return new RuntimeException(t);
     }
 
     /**
@@ -755,11 +937,18 @@ public final class JavaParserEngine implements AnalysisEngine {
         }
         try {
             Object d = resolveCommitted(o);
+            if (d instanceof RecordImplicitMember impl) {
+                // A record's implicit accessor / canonical ctor hand-resolved by the cross-file fallback.
+                return new MemberDependency(MemberDependency.MEMBERREF_IMPLICIT, owner,
+                        recordImplicitDescriptor(impl), true);
+            }
             if (d instanceof ResolvedConstructorDeclaration rc) {
-                return new MemberDependency(memberLabel(rc), owner, constructorDescriptor(rc), true);
+                String label = isRecordImplicitMember(rc) ? MemberDependency.MEMBERREF_IMPLICIT : memberLabel(rc);
+                return new MemberDependency(label, owner, constructorDescriptor(rc), true);
             }
             if (d instanceof ResolvedMethodDeclaration rm) {
-                return new MemberDependency(memberLabel(rm), owner, memberDescriptor(rm), true);
+                String label = isRecordImplicitMember(rm) ? MemberDependency.MEMBERREF_IMPLICIT : memberLabel(rm);
+                return new MemberDependency(label, owner, memberDescriptor(rm), true);
             }
             // A method-like use-site that resolved to neither a method nor a constructor: degrade.
             return new MemberDependency(MemberDependency.MEMBERREF, owner, o.targetName(), false);
@@ -822,6 +1011,35 @@ public final class JavaParserEngine implements AnalysisEngine {
             return false;
         }
         return associable.toAst().map(JavaParserEngine::isSynthetic).orElse(false);
+    }
+
+    /**
+     * True if {@code m} is a Java record's language-mandated implicit member (a component accessor or the
+     * canonical constructor) — its declaring type is a source-backed {@link RecordDeclaration} <b>and</b> the
+     * member has no source AST of its own (JavaParser's implicit member is AST-less; an explicit accessor /
+     * ctor brackets its own declaration). Used to label a <em>same-file</em> use, which JavaParser resolves
+     * natively (so it never hits the cross-file fallback), consistently as {@code MEMBERREF_IMPLICIT}. A real
+     * source member (AST present) or a jar/JDK member (non-record owner) returns {@code false}.
+     */
+    private static boolean isRecordImplicitMember(ResolvedMethodLikeDeclaration m) {
+        // JavaParser pins a record's implicit accessor / canonical ctor to the RecordDeclaration itself
+        // (its toAst() is the record, not a member node); an explicitly-written accessor / ctor brackets
+        // its own MethodDeclaration / ConstructorDeclaration. So toAst() == RecordDeclaration ⟺ implicit.
+        return m instanceof AssociableToAST assoc
+                && assoc.toAst().orElse(null) instanceof RecordDeclaration;
+    }
+
+    /**
+     * The erased descriptor of a hand-resolved record implicit member — byte-identical to a real member's:
+     * {@code declTypeFqn#name()} for an accessor (0-arg), {@code declTypeFqn#<init>(fqnParam,…)} for the
+     * canonical constructor (FQN-erased component types, so it matches the javac oracle).
+     */
+    private static String recordImplicitDescriptor(RecordImplicitMember impl) {
+        RecordDeclaration rd = impl.record();
+        String owner = rd.getFullyQualifiedName().orElse(rd.getNameAsString());
+        return impl.constructor()
+                ? owner + "#<init>(" + String.join(",", impl.fqnParams()) + ")"
+                : owner + '#' + impl.name() + "()";
     }
 
     /**
@@ -985,6 +1203,9 @@ public final class JavaParserEngine implements AnalysisEngine {
 
     /** A resolved declaration → engine-neutral {@link ResolvedTarget} (fqn/signature/site/kind). */
     private ResolvedTarget describe(Object r) {
+        if (r instanceof RecordImplicitMember impl) {
+            return describeRecordImplicit(impl);
+        }
         ResolvedTarget synthetic = syntheticTarget(r);
         if (synthetic != null) {
             return synthetic;
@@ -1078,6 +1299,23 @@ public final class JavaParserEngine implements AnalysisEngine {
         }
         return new ResolvedTarget(name, name, site.file(), site.line(), site.col(), kind,
                 new ResolvedTarget.Synthetic(synthPath, name, params));
+    }
+
+    /**
+     * Describe a hand-resolved record implicit member as a <b>synthetic</b> {@link ResolvedTarget} anchored
+     * on the record type's real source site — so the moniker bridge mints its moniker via the same {@link
+     * jcma.index.SyntheticMonikers} the indexer ({@code RecordProvider}) used, and a cross-file reference /
+     * go-to-def lands on the index-time node (the moniker-consistency invariant). {@code typePath} is empty:
+     * the implicit member sits directly on the real record type (no synthetic enclosing type). The carrier's
+     * params are the <em>written</em> (generics-erased) component types — the moniker key, not the FQN form.
+     */
+    private ResolvedTarget describeRecordImplicit(RecordImplicitMember impl) {
+        RecordDeclaration rd = impl.record();
+        Loc site = locateNode(rd);
+        String fqn = rd.getFullyQualifiedName().orElse(rd.getNameAsString());
+        DeclKind kind = impl.constructor() ? DeclKind.CONSTRUCTOR : DeclKind.METHOD;
+        return new ResolvedTarget(fqn, fqn, site.file(), site.line(), site.col(), kind,
+                new ResolvedTarget.Synthetic(List.of(), impl.name(), impl.writtenParams()));
     }
 
     /** True if {@code node} (or its parent — a field's {@code toAst()} may be the VariableDeclarator) is injected. */

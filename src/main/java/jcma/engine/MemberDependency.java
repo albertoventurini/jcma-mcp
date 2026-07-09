@@ -38,6 +38,15 @@ public record MemberDependency(String relation, String ownerFqn, String descript
      */
     public static final String MEMBERREF_SYNTHETIC = "MEMBERREF_SYNTHETIC";
 
+    /**
+     * The {@code MEMBERREF_IMPLICIT} label — a method/constructor use whose resolved declaration is a
+     * <em>language-mandated</em> implicit member (a Java record's component accessor or canonical
+     * constructor), which JavaSymbolSolver does not materialize cross-file. Byte-identical to
+     * {@link #MEMBERREF} except for the label — the QA member headline is label-blind (unions
+     * {@code MEMBERREF ∪ MEMBERREF_SYNTHETIC ∪ MEMBERREF_IMPLICIT}); a distinct slice keys on this label.
+     */
+    public static final String MEMBERREF_IMPLICIT = "MEMBERREF_IMPLICIT";
+
     /** The {@code FIELDREF_SYNTHETIC} label — a field/enum-constant use whose resolved declaration is synthetic. */
     public static final String FIELDREF_SYNTHETIC = "FIELDREF_SYNTHETIC";
 }

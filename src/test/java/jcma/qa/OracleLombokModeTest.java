@@ -75,5 +75,10 @@ class OracleLombokModeTest {
         assertTrue(rows.contains("MEMBERREF_SYNTHETIC\tlombokfix.Caller\tlombokfix.Model#getValue()"),
                 "expected a MEMBERREF_SYNTHETIC row for the generated getter; got:\n"
                         + String.join("\n", rows) + "\n---oracle log---\n" + log);
+        // Rec.amount() is a language-mandated record accessor — NOT a Lombok generator member — so the
+        // oracle tags it MEMBERREF_IMPLICIT (Elements.getOrigin == MANDATED), the clean 3-way split.
+        assertTrue(rows.contains("MEMBERREF_IMPLICIT\tlombokfix.Caller\tlombokfix.Rec#amount()"),
+                "expected a MEMBERREF_IMPLICIT row for the record accessor; got:\n"
+                        + String.join("\n", rows) + "\n---oracle log---\n" + log);
     }
 }

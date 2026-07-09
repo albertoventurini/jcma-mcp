@@ -10,7 +10,6 @@ import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -83,13 +82,26 @@ public final class SyntheticAugmentation extends Processor {
         List<TypeDeclaration<?>> reals = new ArrayList<>();
         cu.findAll(TypeDeclaration.class).forEach(reals::add);
         for (TypeDeclaration<?> td : reals) {
+            if (td instanceof RecordDeclaration) {
+                // Records are NOT injected here. A record's implicit members (component accessors +
+                // canonical constructor) are resolved natively by JavaParser same-file and by the engine's
+                // localized record-member fallback cross-file; an injected node would collide with
+                // JavaParser's own implicit member, yielding non-deterministic labels (a silent-wrong
+                // mode). The index half still synthesizes record symbols via RecordProvider (a separate
+                // path that does not go through this processor), so find_references keeps its target node.
+                continue;
+            }
             for (SyntheticMember member : registry.membersFor(contextOf(td, imports))) {
                 inject(td, member);
             }
         }
     }
 
-    /** The neutral {@link TypeContext} for a parsed type — built from its AST, mirroring the index half. */
+    /**
+     * The neutral {@link TypeContext} for a parsed generator-annotated type (Lombok etc.) — built from
+     * its AST, mirroring the index half. Records never reach here (skipped in {@link #augment}), so the
+     * context is always a non-record: {@code isRecord=false}, no components.
+     */
     private static TypeContext contextOf(TypeDeclaration<?> td, List<String> imports) {
         List<FieldInfo> fields = new ArrayList<>();
         List<MemberSig> members = new ArrayList<>();
@@ -107,29 +119,8 @@ public final class SyntheticAugmentation extends Processor {
                 members.add(new MemberSig(cd.getNameAsString(), cd.getParameters().size()));
             }
         }
-        boolean isRecord = false;
-        List<FieldInfo> components = List.of();
-        if (td instanceof RecordDeclaration rd) {
-            // A record's components are Parameters, not FieldDeclarations — absent from getMembers(), so
-            // they must be captured here (the index/resolve asymmetry the plan calls out).
-            isRecord = true;
-            List<FieldInfo> comps = new ArrayList<>();
-            for (Parameter p : rd.getParameters()) {
-                comps.add(new FieldInfo(p.getNameAsString(), p.getType().asString(), false, true,
-                        simpleAnnotations(p.getAnnotations())));
-            }
-            components = comps;
-            // A compact canonical constructor has no explicit parameters; register it at component arity
-            // so the record provider yields to it (a full canonical ctor is a ConstructorDeclaration,
-            // already captured above).
-            for (BodyDeclaration<?> m : rd.getMembers()) {
-                if (m instanceof CompactConstructorDeclaration) {
-                    members.add(new MemberSig(rd.getNameAsString(), comps.size()));
-                }
-            }
-        }
         return new TypeContext(td.getNameAsString(), simpleAnnotations(td.getAnnotations()), fields,
-                members, imports, isRecord, components);
+                members, imports, false, List.of());
     }
 
     /** Inject one synthetic member into {@code td}, marking the created node with {@link #SYNTHETIC}. */

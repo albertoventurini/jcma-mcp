@@ -246,6 +246,33 @@ public final class Oracle {
     }
 
     /**
+     * Is this resolved method/constructor a Java record's <b>language-implicit</b> member — a component
+     * accessor or the canonical constructor the compiler synthesizes (never written in source)? Distinct
+     * from {@link #isSyntheticMember} (a Lombok generator member): a language-implicit member gets
+     * {@code MEMBERREF_IMPLICIT}, a generator one {@code MEMBERREF_SYNTHETIC}.
+     *
+     * <p>Two detectors, because javac reports the two origins differently (measured on JDK 25): the
+     * synthesized <b>canonical constructor</b> is {@code Elements.Origin.MANDATED} (a written canonical
+     * ctor is {@code EXPLICIT}); a synthesized <b>component accessor</b> is reported {@code EXPLICIT} like a
+     * hand-written one, so it is instead detected structurally — a 0-arg method whose name is a record
+     * component's <b>and</b> which has <b>no source tree</b> ({@code trees.getTree == null}; a hand-written
+     * accessor brackets its own {@code METHOD} tree). The enclosing type must be a {@code RECORD} either way.
+     */
+    private boolean isLanguageImplicit(ExecutableElement m) {
+        if (!(m.getEnclosingElement() instanceof TypeElement te) || te.getKind() != ElementKind.RECORD) {
+            return false;
+        }
+        if (m.getKind() == ElementKind.CONSTRUCTOR) {
+            return elements.getOrigin(m) == Elements.Origin.MANDATED;
+        }
+        if (m.getKind() == ElementKind.METHOD && m.getParameters().isEmpty() && trees.getTree(m) == null) {
+            return te.getRecordComponents().stream()
+                    .anyMatch(rc -> rc.getSimpleName().contentEquals(m.getSimpleName()));
+        }
+        return false;
+    }
+
+    /**
      * The synthetic-vs-real discriminator. A member is generated iff its enclosing type <b>is</b>
      * source-attributed <b>and</b> the member's own declaration span does not textually contain its
      * name-token. Lombok pins a generated member's tree to the source position that <em>induced</em> it
@@ -551,7 +578,11 @@ public final class Oracle {
                     || (el.getKind() != ElementKind.METHOD && el.getKind() != ElementKind.CONSTRUCTOR)) {
                 return;
             }
-            emit(isSyntheticMember(m) ? "MEMBERREF_SYNTHETIC" : "MEMBERREF", owner, memberDescriptor(m));
+            // Three-way label: a record's language-mandated implicit member (accessor / canonical ctor) →
+            // MEMBERREF_IMPLICIT; a Lombok generator member → MEMBERREF_SYNTHETIC; else a real MEMBERREF.
+            String label = isLanguageImplicit(m) ? "MEMBERREF_IMPLICIT"
+                    : isSyntheticMember(m) ? "MEMBERREF_SYNTHETIC" : "MEMBERREF";
+            emit(label, owner, memberDescriptor(m));
         }
 
         @Override

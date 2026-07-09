@@ -36,11 +36,12 @@ public final class Compare {
     /**
      * A compact per-axis summary for the Overview table: the axis label and its micro {@code {recall,
      * precision}} for the intra-repo and external partitions ({@code ext} is {@code null} for a
-     * synthetic sub-summary, which has no external partition → rendered {@code —}). {@code synthetic}
-     * carries the axis's {@code *_SYNTHETIC} slice as its own sub-summary, or {@code null} for an axis
-     * without one. Built from the very sets the detailed section scores, so the two never drift.
+     * slice sub-summary, which has no external partition → rendered {@code —}). {@code subs} carries the
+     * axis's label-keyed slices (a {@code *_SYNTHETIC} generator slice and/or a {@code *_IMPLICIT}
+     * language-implicit slice) as their own sub-summaries, empty for an axis without any. Built from the
+     * very sets the detailed section scores, so the two never drift.
      */
-    private record AxisSummary(String label, double[] intra, double[] ext, AxisSummary synthetic) {}
+    private record AxisSummary(String label, double[] intra, double[] ext, List<AxisSummary> subs) {}
 
     private static final String[] RELATIONS = {"SUPERTYPE", "TYPEREF"};
 
@@ -98,23 +99,23 @@ public final class Compare {
                     ? "Supertypes (extends/implements)" : "Outgoing type references";
             // Type axis: the dependency IS the partitioned type (identity key) — unchanged behaviour.
             axes.add(appendRelation(details, diffs, relation, title, oracleRows, jcmaRows, repoTypes,
-                    Function.identity(), null));
+                    Function.identity(), null, null));
         }
         // Member axis (MEMBERREF ∪ MEMBERREF_SYNTHETIC): the dependency is `Type#name(params)` (or
         // `Type#<init>(params)` for a constructor), so intra/external partitions on the DECLARING type
         // (the substring before `#`), not the whole descriptor. The headline unions the synthetic label
         // (label-blind), with a synthetic-vs-real slice keyed on it.
         axes.add(appendRelation(details, diffs, "MEMBERREF", "Member references (calls + constructors + method refs)",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "MEMBERREF_SYNTHETIC"));
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "MEMBERREF_SYNTHETIC", "MEMBERREF_IMPLICIT"));
         // Field axis (FIELDREF ∪ FIELDREF_SYNTHETIC): the dependency is `Type#field`, keyed on the
         // DECLARING type just like the member axis (`declaringType` splits on `#` for both forms).
         axes.add(appendRelation(details, diffs, "FIELDREF", "Field references",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC"));
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, "FIELDREF_SYNTHETIC", null));
         // Override axis (OVERRIDE): the edge is `subDesc → superDesc`, both `Type#name(params)`. It
         // partitions on the DECLARING type of the *super* method (the override target), so intra =
         // the overridden method is a repo-declared type's — jcma's primary override-navigation signal.
         axes.add(appendRelation(details, diffs, "OVERRIDE", "Method overrides",
-                oracleRows, jcmaRows, repoTypes, Compare::declaringType, null));
+                oracleRows, jcmaRows, repoTypes, Compare::declaringType, null, null));
         // Subtype axis (SUBTYPE): the oracle emits no SUBTYPE rows — the truth set is its SUPERTYPE
         // rows transposed (owner=super, dep=sub), restricted to repo-declared supers (the harness only
         // queries repo types, so an external super's repo subtype is out of query scope). jcma's SUBTYPE
@@ -127,7 +128,7 @@ public final class Compare {
             }
         }
         axes.add(appendRelation(details, diffs, "SUBTYPE", "Type subtypes",
-                oracleWithSubtypes, jcmaRows, repoTypes, Function.identity(), null));
+                oracleWithSubtypes, jcmaRows, repoTypes, Function.identity(), null, null));
 
         // Overview before details (computed from the summaries just collected), then the buffered detail.
         appendOverview(md, axes);
@@ -168,12 +169,12 @@ public final class Compare {
 
     private static AxisSummary appendRelation(StringBuilder md, List<String> diffs, String relation, String title,
             List<String[]> oracleRows, List<String[]> jcmaRows, Set<String> repoTypes,
-            Function<String, String> partitionKey, String syntheticLabel) {
-        // Headline is label-blind: the base relation ∪ its optional _SYNTHETIC label, matched on
-        // (owner, descriptor). A synthetic-vs-real disagreement on a byte-identical member is then a
-        // slice difference (below), never a headline miss.
-        Set<Edge> oracleAll = edges(oracleRows, relation, syntheticLabel);
-        Set<Edge> jcmaAll = edges(jcmaRows, relation, syntheticLabel);
+            Function<String, String> partitionKey, String syntheticLabel, String implicitLabel) {
+        // Headline is label-blind: the base relation ∪ its optional _SYNTHETIC (generator) and _IMPLICIT
+        // (language) labels, matched on (owner, descriptor). A label disagreement on a byte-identical
+        // member is then a slice difference (below), never a headline miss.
+        Set<Edge> oracleAll = edges(oracleRows, relation, syntheticLabel, implicitLabel);
+        Set<Edge> jcmaAll = edges(jcmaRows, relation, syntheticLabel, implicitLabel);
         Set<Edge> oIntra = filter(oracleAll, repoTypes, true, partitionKey);
         Set<Edge> jIntra = filter(jcmaAll, repoTypes, true, partitionKey);
         Set<Edge> oExt = filter(oracleAll, repoTypes, false, partitionKey);
@@ -185,15 +186,23 @@ public final class Compare {
         appendPartitionRow(md, "in-repo", oIntra, jIntra);
         appendPartitionRow(md, "library", oExt, jExt);
         appendPartitionRow(md, "all", oracleAll, jcmaAll);
-        AxisSummary syntheticSummary = null;
+        List<AxisSummary> subs = new ArrayList<>();
         if (syntheticLabel != null) {
-            // Synthetic-vs-real slice: recall/precision over the _SYNTHETIC-labeled rows only
-            // (oracle-synthetic vs jcma-synthetic), keyed on the label. Synthetic ⊂ intra by construction.
+            // Generator-synthetic slice (Lombok): recall/precision over the _SYNTHETIC rows only, keyed on
+            // the label (a clean rp, no set-subtraction). Synthetic ⊂ intra by construction → ext null.
             Set<Edge> oSyn = edges(oracleRows, syntheticLabel);
             Set<Edge> jSyn = edges(jcmaRows, syntheticLabel);
-            appendPartitionRow(md, "synthetic", oSyn, jSyn);
-            // No external partition for the synthetic slice (⊂ intra) → ext null, rendered `—` in Overview.
-            syntheticSummary = new AxisSummary(overviewLabel(relation) + " · synthetic", rp(oSyn, jSyn), null, null);
+            appendPartitionRow(md, "synthetic (generator)", oSyn, jSyn);
+            subs.add(new AxisSummary(overviewLabel(relation) + " · synthetic (generator)",
+                    rp(oSyn, jSyn), null, List.of()));
+        }
+        if (implicitLabel != null) {
+            // Language-implicit slice (records): a clean rp over the _IMPLICIT rows only. ⊂ intra → ext null.
+            Set<Edge> oImpl = edges(oracleRows, implicitLabel);
+            Set<Edge> jImpl = edges(jcmaRows, implicitLabel);
+            appendPartitionRow(md, "language-implicit", oImpl, jImpl);
+            subs.add(new AxisSummary(overviewLabel(relation) + " · language-implicit",
+                    rp(oImpl, jImpl), null, List.of()));
         }
         md.append("\n");
 
@@ -231,7 +240,7 @@ public final class Compare {
 
         appendWorstOffenders(md, missByOwner, extraByOwner);
 
-        return new AxisSummary(overviewLabel(relation), rp(oIntra, jIntra), rp(oExt, jExt), syntheticSummary);
+        return new AxisSummary(overviewLabel(relation), rp(oIntra, jIntra), rp(oExt, jExt), subs);
     }
 
     /** Short Overview-row label for a relation, reusing the detailed-section titles in compact form. */
@@ -262,8 +271,8 @@ public final class Compare {
         md.append("|---|---|---|---|---|\n");
         for (AxisSummary a : axes) {
             appendOverviewRow(md, a);
-            if (a.synthetic() != null) {
-                appendOverviewRow(md, a.synthetic());
+            for (AxisSummary sub : a.subs()) {
+                appendOverviewRow(md, sub);
             }
         }
         md.append("\n");
@@ -416,13 +425,15 @@ public final class Compare {
                 .append("types (the harness only queries repo types, so a library super's repo ")
                 .append("subtype is out of query scope). Effectively **in-repo**: subtypes are ")
                 .append("repo-declared.\n");
-        md.append("- **Synthetic slice** (`*_SYNTHETIC`): uses of a Lombok-generated member — a getter/")
-                .append("setter/builder/generated-constructor with no source body. The member/field ")
-                .append("**headline is label-blind** (the base and `_SYNTHETIC` relations union, matched on ")
-                .append("`(owner, descriptor)`), so a synthetic-vs-real disagreement on a byte-identical ")
-                .append("member is a *slice* difference, never a phantom headline miss. The `synthetic` ")
-                .append("partition row scores jcma's synthetic-labeled uses against the oracle's; it is a ")
-                .append("subset of in-repo.\n");
+        md.append("- **Member slices** (`*_SYNTHETIC`, `*_IMPLICIT`): uses split by member origin — a ")
+                .append("Lombok-**generator** member (getter/setter/builder/generated-ctor, no source body → ")
+                .append("`synthetic (generator)`) and a Java record's **language-implicit** member (a ")
+                .append("component accessor / canonical constructor javac mandates → `language-implicit`). ")
+                .append("The member/field **headline is label-blind** (the base ∪ `_SYNTHETIC` ∪ `_IMPLICIT` ")
+                .append("relations union, matched on `(owner, descriptor)`), so a label disagreement on a ")
+                .append("byte-identical member is a *slice* difference, never a phantom headline miss. Each ")
+                .append("slice row is a clean recall/precision of jcma's labelled uses against the oracle's ")
+                .append("(no set-subtraction); both are subsets of in-repo.\n");
         md.append("- **In-repo** = the dependency is a repo-declared type; this is jcma's primary ")
                 .append("correctness signal. **Library** resolution depends on classpath completeness ")
                 .append("and is reported separately.\n");

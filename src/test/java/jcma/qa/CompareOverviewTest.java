@@ -69,9 +69,9 @@ class CompareOverviewTest {
                 "| supertypes | 66.7% | 66.7% | 100.0% | 100.0% |",
                 "| type refs | 50.0% | 50.0% | 100.0% | 100.0% |",
                 "| members | 50.0% | 100.0% | 100.0% | 100.0% |",
-                "| members · synthetic | 0.0% | 100.0% | — | — |",
+                "| members · synthetic (generator) | 0.0% | 100.0% | — | — |",
                 "| fields | 100.0% | 100.0% | 100.0% | 100.0% |",
-                "| fields · synthetic | 100.0% | 100.0% | — | — |",
+                "| fields · synthetic (generator) | 100.0% | 100.0% | — | — |",
                 "| overrides | 100.0% | 100.0% | 100.0% | 100.0% |",
                 "| subtypes | 66.7% | 100.0% | 100.0% | 100.0% |",
         };

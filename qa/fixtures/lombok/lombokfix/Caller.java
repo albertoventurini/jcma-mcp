@@ -13,4 +13,9 @@ public class Caller {
         m.setValue(5);
         return m.getValue() + m.getName().length();
     }
+
+    /** A record accessor use — a language-mandated implicit member, not a Lombok-generated one. */
+    int recUse() {
+        return new Rec(1).amount();
+    }
 }
