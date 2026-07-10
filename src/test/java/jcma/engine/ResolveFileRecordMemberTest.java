@@ -1,6 +1,5 @@
 package jcma.engine;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jcma.workspace.Workspace;
@@ -12,17 +11,16 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 /**
- * Task 2 (characterization, red-first) — the member axis resolves a use of a Java record's
- * <b>implicit</b> members (a component accessor {@code r.component()} and the canonical constructor
- * {@code new R(...)}) and tags them {@code MEMBERREF_IMPLICIT}, distinct from a generator-synthetic
- * {@code MEMBERREF_SYNTHETIC} (Lombok) and a real {@code MEMBERREF}.
+ * Task 2 (characterization) — the member axis resolves a use of a Java record's <b>implicit</b>
+ * members (a component accessor {@code r.component()} and the canonical constructor {@code new R(...)})
+ * as a plain {@code MEMBERREF} — byte-identical to a real member; the implicit provenance lives on the
+ * record's {@code SYNTHETIC} node ({@code inducingAnnotation == "record"}), not on the use's label.
  *
  * <p>JavaParser resolves a record's implicit members <em>natively</em> only same-file (the file under
  * analysis carries a resolver); a cross-file use reaches into the record's resolver-less source CU and
  * throws (see {@link RecordResolutionCanaryTest}). So the engine adds a localized record-member fallback
  * in the resolve layer: on a failed accessor / canonical-ctor resolve it hand-resolves the member from
- * the record's components. Same-file uses, resolved natively, are labelled consistently via an
- * {@code isRecordImplicitMember} predicate. Either way the descriptor is byte-identical to a real member.
+ * the record's components. Either way the descriptor is byte-identical to a real member.
  *
  * <p>Fixtures ({@code synth/resolve/recordfix}): {@code record Point(int x, int y)} induces accessors
  * {@code x()}/{@code y()} + a canonical ctor; {@code record Named(String label)} exercises the
@@ -48,21 +46,21 @@ class ResolveFileRecordMemberTest {
     }
 
     @Test
-    void recordAccessorAndCanonicalCtorCallsAreTaggedImplicit() throws Exception {
+    void recordAccessorAndCanonicalCtorCallsResolveAsMemberref() throws Exception {
         JavaParserEngine engine = engine();
         ParsedUnit unit = engine.parse(DIR.resolve("recordfix/Uses.java"));
 
         Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
 
-        // p.x() / p.y() bind the implicit accessors → MEMBERREF_IMPLICIT (byte-identical descriptor to a
-        // real accessor; only the label differs).
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Point#x()"),
-                "record accessor call must be tagged MEMBERREF_IMPLICIT: " + got);
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Point#y()"),
-                "record accessor call must be tagged MEMBERREF_IMPLICIT: " + got);
-        // new Point(1, 2) binds the implicit canonical constructor → MEMBERREF_IMPLICIT.
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Point#<init>(int,int)"),
-                "canonical constructor call must be tagged MEMBERREF_IMPLICIT: " + got);
+        // p.x() / p.y() bind the implicit accessors → plain MEMBERREF (the cross-file record-member
+        // fallback still resolves; the implicit provenance stays on the SYNTHETIC record node, not here).
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Point#x()"),
+                "record accessor call must resolve as MEMBERREF: " + got);
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Point#y()"),
+                "record accessor call must resolve as MEMBERREF: " + got);
+        // new Point(1, 2) binds the implicit canonical constructor → plain MEMBERREF.
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Point#<init>(int,int)"),
+                "canonical constructor call must resolve as MEMBERREF: " + got);
     }
 
     @Test
@@ -74,11 +72,11 @@ class ResolveFileRecordMemberTest {
 
         // new Named("x") — the reference-typed-component canonical ctor: the descriptor's param must be
         // the FQN-erased java.lang.String, not a bare "String" (the one implementation risk in the plan).
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Named#<init>(java.lang.String)"),
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Named#<init>(java.lang.String)"),
                 "reference-typed-component canonical ctor must key on the erased FQN: " + got);
-        // .label() — its reference-typed accessor, still implicit.
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Named#label()"),
-                "reference-typed-component accessor must be tagged MEMBERREF_IMPLICIT: " + got);
+        // .label() — its reference-typed accessor, plain MEMBERREF.
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Named#label()"),
+                "reference-typed-component accessor must resolve as MEMBERREF: " + got);
     }
 
     @Test
@@ -88,41 +86,39 @@ class ResolveFileRecordMemberTest {
 
         Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
 
-        // Explicit writes its own v() — jcma must yield to the REAL method, so the use is a plain
-        // MEMBERREF, NOT MEMBERREF_IMPLICIT (the conflict-skip made observable at the resolve layer).
+        // Explicit writes its own v() — jcma must yield to the REAL method; the use is a plain MEMBERREF
+        // (the conflict-skip made observable at the resolve layer).
         assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Explicit#v()"),
                 "explicit accessor use must bind the real member (plain MEMBERREF): " + got);
-        assertFalse(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Explicit#v()"),
-                "explicit accessor must NOT be tagged implicit: " + got);
     }
 
     @Test
-    void compactAndFullAndNestedRecordAccessorsAreImplicit() throws Exception {
+    void compactAndFullAndNestedRecordAccessorsResolveAsMemberref() throws Exception {
         JavaParserEngine engine = engine();
         ParsedUnit unit = engine.parse(DIR.resolve("recordfix/Uses.java"));
 
         Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
 
-        // Compact/Full write a canonical ctor (yielded to), but their accessors stay implicit.
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Compact#a()"),
-                "compact-record accessor must resolve implicit: " + got);
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Full#a()"),
-                "full-canonical-ctor record accessor must resolve implicit: " + got);
+        // Compact/Full write a canonical ctor (yielded to), but their accessors still resolve (MEMBERREF).
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Compact#a()"),
+                "compact-record accessor must resolve as MEMBERREF: " + got);
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Full#a()"),
+                "full-canonical-ctor record accessor must resolve as MEMBERREF: " + got);
         // The nested record's accessor resolves through the non-top-level path.
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.Uses -> recordfix.Outer.Inner#n()"),
-                "nested-record accessor must resolve implicit: " + got);
+        assertTrue(got.contains("MEMBERREF recordfix.Uses -> recordfix.Outer.Inner#n()"),
+                "nested-record accessor must resolve as MEMBERREF: " + got);
     }
 
     @Test
-    void sameFileAccessorUseResolvesImplicit() throws Exception {
+    void sameFileAccessorUseResolvesAsMemberref() throws Exception {
         JavaParserEngine engine = engine();
         ParsedUnit unit = engine.parse(DIR.resolve("recordfix/SelfUse.java"));
 
         Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
 
         // SelfUse.doubled() calls its own w() — resolved NATIVELY by JavaParser (same-file), so it never
-        // hits the fallback; the isRecordImplicitMember predicate labels it consistently.
-        assertTrue(got.contains("MEMBERREF_IMPLICIT recordfix.SelfUse -> recordfix.SelfUse#w()"),
-                "same-file record accessor use must resolve implicit: " + got);
+        // hits the fallback; it resolves as a plain MEMBERREF like any real accessor.
+        assertTrue(got.contains("MEMBERREF recordfix.SelfUse -> recordfix.SelfUse#w()"),
+                "same-file record accessor use must resolve as MEMBERREF: " + got);
     }
 }

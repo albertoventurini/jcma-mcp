@@ -34,18 +34,12 @@ public record MemberDependency(String relation, String ownerFqn, String descript
      * The {@code MEMBERREF_SYNTHETIC} label — a method/constructor use whose resolved declaration is a
      * <em>synthetic</em> (e.g. Lombok-generated) member, injected with no source body by
      * {@link SyntheticAugmentation}. Byte-identical to {@link #MEMBERREF} except for the label, so the
-     * QA comparator's member headline is label-blind while a synthetic-vs-real slice keys on this label.
+     * QA comparator's member headline is label-blind (unions {@code MEMBERREF ∪ MEMBERREF_SYNTHETIC})
+     * while a synthetic-vs-real slice keys on this label. (A record's language-mandated implicit members
+     * — component accessors, canonical constructor — carry the plain {@link #MEMBERREF}: their implicit
+     * provenance lives on the {@code SYNTHETIC} record node, not on the use's label.)
      */
     public static final String MEMBERREF_SYNTHETIC = "MEMBERREF_SYNTHETIC";
-
-    /**
-     * The {@code MEMBERREF_IMPLICIT} label — a method/constructor use whose resolved declaration is a
-     * <em>language-mandated</em> implicit member (a Java record's component accessor or canonical
-     * constructor), which JavaSymbolSolver does not materialize cross-file. Byte-identical to
-     * {@link #MEMBERREF} except for the label — the QA member headline is label-blind (unions
-     * {@code MEMBERREF ∪ MEMBERREF_SYNTHETIC ∪ MEMBERREF_IMPLICIT}); a distinct slice keys on this label.
-     */
-    public static final String MEMBERREF_IMPLICIT = "MEMBERREF_IMPLICIT";
 
     /** The {@code FIELDREF_SYNTHETIC} label — a field/enum-constant use whose resolved declaration is synthetic. */
     public static final String FIELDREF_SYNTHETIC = "FIELDREF_SYNTHETIC";

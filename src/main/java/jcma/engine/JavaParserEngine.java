@@ -939,16 +939,16 @@ public final class JavaParserEngine implements AnalysisEngine {
             Object d = resolveCommitted(o);
             if (d instanceof RecordImplicitMember impl) {
                 // A record's implicit accessor / canonical ctor hand-resolved by the cross-file fallback.
-                return new MemberDependency(MemberDependency.MEMBERREF_IMPLICIT, owner,
+                // Byte-identical to a real member (plain MEMBERREF); the implicit provenance lives on the
+                // record's SYNTHETIC node (inducingAnnotation == "record"), not on this use's label.
+                return new MemberDependency(MemberDependency.MEMBERREF, owner,
                         recordImplicitDescriptor(impl), true);
             }
             if (d instanceof ResolvedConstructorDeclaration rc) {
-                String label = isRecordImplicitMember(rc) ? MemberDependency.MEMBERREF_IMPLICIT : memberLabel(rc);
-                return new MemberDependency(label, owner, constructorDescriptor(rc), true);
+                return new MemberDependency(memberLabel(rc), owner, constructorDescriptor(rc), true);
             }
             if (d instanceof ResolvedMethodDeclaration rm) {
-                String label = isRecordImplicitMember(rm) ? MemberDependency.MEMBERREF_IMPLICIT : memberLabel(rm);
-                return new MemberDependency(label, owner, memberDescriptor(rm), true);
+                return new MemberDependency(memberLabel(rm), owner, memberDescriptor(rm), true);
             }
             // A method-like use-site that resolved to neither a method nor a constructor: degrade.
             return new MemberDependency(MemberDependency.MEMBERREF, owner, o.targetName(), false);
@@ -1011,22 +1011,6 @@ public final class JavaParserEngine implements AnalysisEngine {
             return false;
         }
         return associable.toAst().map(JavaParserEngine::isSynthetic).orElse(false);
-    }
-
-    /**
-     * True if {@code m} is a Java record's language-mandated implicit member (a component accessor or the
-     * canonical constructor) — its declaring type is a source-backed {@link RecordDeclaration} <b>and</b> the
-     * member has no source AST of its own (JavaParser's implicit member is AST-less; an explicit accessor /
-     * ctor brackets its own declaration). Used to label a <em>same-file</em> use, which JavaParser resolves
-     * natively (so it never hits the cross-file fallback), consistently as {@code MEMBERREF_IMPLICIT}. A real
-     * source member (AST present) or a jar/JDK member (non-record owner) returns {@code false}.
-     */
-    private static boolean isRecordImplicitMember(ResolvedMethodLikeDeclaration m) {
-        // JavaParser pins a record's implicit accessor / canonical ctor to the RecordDeclaration itself
-        // (its toAst() is the record, not a member node); an explicitly-written accessor / ctor brackets
-        // its own MethodDeclaration / ConstructorDeclaration. So toAst() == RecordDeclaration ⟺ implicit.
-        return m instanceof AssociableToAST assoc
-                && assoc.toAst().orElse(null) instanceof RecordDeclaration;
     }
 
     /**

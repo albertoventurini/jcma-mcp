@@ -61,6 +61,18 @@ Carried from repo conventions + the synthetic-members platform design.
 - **Test-first, red-pause-green per task:** failing tests + fixture, STOP for confirmation, then
   implement. Full unit suite + `nativeCompile` green.
 
+## [SUPERSEDED 2026-07-10] — the `MEMBERREF_IMPLICIT` slice was later dropped
+
+The Task 2 QA reconciliation below shipped a distinct `MEMBERREF_IMPLICIT` label + a `language-implicit`
+slice. A follow-on investigation ("record library gap is a label artifact") retired it: the label is a
+`resolve-file`/QA-only artifact that never reaches the coding agent, and jar record accessors resolve
+natively as plain `MEMBERREF` anyway. Record-member uses now emit **plain `MEMBERREF`** (byte-identical
+descriptor, same resolution mechanism); the implicit-vs-generator distinction stays on the node
+(`SYNTHETIC` + the `"record"` `inducingAnnotation` sentinel, surfaced as `@record; no source body`), **not**
+a use-site label. The QA `language-implicit` slice is gone; the `synthetic (generator)` (Lombok) slice
+stays. The label-blind headline is unchanged by construction. The Task 2 QA-reconciliation text below is
+kept as the historical plan-of-record.
+
 ## [OPEN] — confirm with the user before Task 1
 
 **Synthetic vs. real: how record members are labelled.** The provider path flags injected members
