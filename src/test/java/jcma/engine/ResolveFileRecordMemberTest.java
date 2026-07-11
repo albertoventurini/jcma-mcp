@@ -121,4 +121,40 @@ class ResolveFileRecordMemberTest {
         assertTrue(got.contains("MEMBERREF recordfix.SelfUse -> recordfix.SelfUse#w()"),
                 "same-file record accessor use must resolve as MEMBERREF: " + got);
     }
+
+    @Test
+    void chainedRecordAccessorResolvesAsMemberref() throws Exception {
+        JavaParserEngine engine = engine();
+        ParsedUnit unit = engine.parse(DIR.resolve("recordchain/ChainUses.java"));
+
+        Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
+
+        // business.coordinates().get().latitude(): coordinates() → Optional<Coordinates>, .get() →
+        // Coordinates (a record), .latitude() its accessor. The terminal accessor is reached through an
+        // Optional-chain receiver — one of the ~20 in-repo chained misses this feature targets — and now
+        // resolves cross-file as a plain MEMBERREF.
+        assertTrue(got.contains("MEMBERREF recordchain.ChainUses -> recordchain.Coordinates#latitude()"),
+                "chained record accessor (Optional.get() receiver) must resolve as MEMBERREF: " + got);
+        // Regression guard: the intermediate direct accessor coordinates() (resolvable even pre-fix).
+        assertTrue(got.contains("MEMBERREF recordchain.ChainUses -> recordchain.Business#coordinates()"),
+                "intermediate direct accessor must resolve as MEMBERREF: " + got);
+    }
+
+    @Test
+    void varLocalRecordAccessorResolvesAsMemberref() throws Exception {
+        JavaParserEngine engine = engine();
+        ParsedUnit unit = engine.parse(DIR.resolve("recordchain/ChainUses.java"));
+
+        Set<String> got = resolvedMembers(engine.resolveFileMemberDependencies(unit));
+
+        // var first = h.events().getFirst(); first.displayName(): events() → List<Event>, .getFirst() →
+        // Event (a record), and the `var` local binds Event, so first.displayName() is its accessor. The
+        // terminal accessor is reached through a `var` receiver — the other in-repo miss class — and now
+        // resolves cross-file as a plain MEMBERREF.
+        assertTrue(got.contains("MEMBERREF recordchain.ChainUses -> recordchain.Event#displayName()"),
+                "var-local record accessor must resolve as MEMBERREF: " + got);
+        // Regression guard: the intermediate direct accessor events() (resolvable even pre-fix).
+        assertTrue(got.contains("MEMBERREF recordchain.ChainUses -> recordchain.Holder#events()"),
+                "intermediate direct accessor must resolve as MEMBERREF: " + got);
+    }
 }

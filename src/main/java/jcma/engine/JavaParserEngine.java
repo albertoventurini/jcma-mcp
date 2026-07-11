@@ -98,18 +98,6 @@ public final class JavaParserEngine implements AnalysisEngine {
     // (including inside a switch-expression's yield block arm, which RAW's error recovery discarded).
     private final LanguageLevel resolvingLevel;
 
-    // The source-root JavaParserTypeSolvers' own parser config. Built once and reused across every
-    // refresh() (unlike the engine parser's config, which rebinds its SymbolResolver to each rebuild's
-    // CombinedTypeSolver): this one carries NO resolver — the source solver only extracts type
-    // declarations by name, which `yield` in a method body does not affect — so it is refresh-invariant
-    // AND unaffected by the language level. RAW keeps it trivially native-safe: it skips the post-parse
-    // language-level validators (which read node properties through JavaParser's reflective meta-model,
-    // a native-image NoSuchFieldError hazard — docs/native-jdk-resolution-gap.md), so the source
-    // re-parse needs no level/validator change. The resolving parser, which must see yield/patterns,
-    // instead parses at the project level with the validator stripped (resolvingConfig).
-    private final ParserConfiguration sourceSolverConfig =
-            new ParserConfiguration().setLanguageLevel(LanguageLevel.RAW);
-
     /** The synthetic-member registry both parser configs augment through (default-on; {@code disabled()} = off). */
     private final SyntheticMemberRegistry synthetics;
 
@@ -162,9 +150,6 @@ public final class JavaParserEngine implements AnalysisEngine {
         // `record`/`yield` as identifiers, which the newest grammar would misparse.
         int level = workspace.discoveredJavaLevel().orElse(Runtime.version().feature());
         this.resolvingLevel = levelFor(level);
-        // Augment the source-solver parses (the cross-file JavaParserTypeSolver): this is what makes a
-        // file *see* another file's generated members. Refresh-invariant like the config it rides on.
-        sourceSolverConfig.getProcessors().add(() -> new SyntheticAugmentation(synthetics));
         this.parser = buildParser();
     }
 
@@ -190,11 +175,18 @@ public final class JavaParserEngine implements AnalysisEngine {
         if (jdkSolver != null) {
             solver.add(jdkSolver);
         }
+        // Path A: give the source-root solvers a RESOLVING config circularly bound to `solver`, replacing
+        // a resolver-less config. resolvingConfig strips the native-hazard validator (index-3, see
+        // docs/native-jdk-resolution-gap.md); the resolver lets JavaParser materialize a record's implicit
+        // members (accessors + canonical ctor) cross-file natively — subsuming the direct/chained/var/ctor
+        // cases. SyntheticAugmentation stays on (Lombok + the record index-half synthetic nodes). The
+        // resolve half re-mints native implicit record members onto the SyntheticMonikers key in
+        // syntheticTarget(), preserving moniker-consistency with the index node.
+        ParserConfiguration sourceCfg = resolvingConfig(resolvingLevel, solver);
+        sourceCfg.getProcessors().add(() -> new SyntheticAugmentation(synthetics));
         for (Path sourceRoot : sourceRoots) {
-            // RAW config (sourceSolverConfig) so this solver's own re-parses skip the validators'
-            // reflective meta-model access — native-image-safe; see the field's note. Fresh solver
-            // per rebuild → empty parsed-AST cache (task-11c freshness).
-            solver.add(new JavaParserTypeSolver(sourceRoot, sourceSolverConfig));
+            // Fresh solver per rebuild → empty parsed-AST cache (task-11c freshness).
+            solver.add(new JavaParserTypeSolver(sourceRoot, sourceCfg));
         }
         for (TypeSolver jar : jarSolvers) {
             solver.add(jar);
@@ -483,8 +475,9 @@ public final class JavaParserEngine implements AnalysisEngine {
      * rethrows the original failure, so a non-record miss safe-degrades exactly as before.
      */
     private Object resolveCallOrRecord(MethodCallExpr call) {
+        Object resolved;
         try {
-            return call.resolve();
+            resolved = call.resolve();
         } catch (Throwable nativeFailed) {
             Object fallback = synthetics.isEnabled() ? recordAccessorFallback(call) : null;
             if (fallback != null) {
@@ -492,12 +485,14 @@ public final class JavaParserEngine implements AnalysisEngine {
             }
             throw rethrow(nativeFailed);
         }
+        return suppressWhenSynthesisOff(resolved);
     }
 
     /** As {@link #resolveCallOrRecord}, for {@code new R(..)} → the record's canonical constructor. */
     private Object resolveInstantiationOrRecord(ObjectCreationExpr oce) {
+        Object resolved;
         try {
-            return oce.resolve();
+            resolved = oce.resolve();
         } catch (Throwable nativeFailed) {
             RecordImplicitMember impl = synthetics.isEnabled() ? recordCtorFallback(oce) : null;
             if (impl != null) {
@@ -505,6 +500,22 @@ public final class JavaParserEngine implements AnalysisEngine {
             }
             throw rethrow(nativeFailed);
         }
+        return suppressWhenSynthesisOff(resolved);
+    }
+
+    /**
+     * With synthesis off, the record feature is off on <em>both</em> halves — so a natively-resolved
+     * implicit record member must safe-degrade to a miss (as it did pre-Path-A, when the resolver-less
+     * source solver threw), never silently attribute the use to the record TYPE moniker. Thrown here so
+     * every caller ({@code attempt}, {@code resolveMember}, {@code resolveDefinitionTarget} — all of which
+     * catch) records it as an unconfirmed miss, uniformly. A no-op when synthesis is on or {@code r} is a
+     * real (explicit/non-record) member.
+     */
+    private Object suppressWhenSynthesisOff(Object r) {
+        if (!synthetics.isEnabled() && isNativeImplicitRecordMember(r)) {
+            throw new UnsupportedOperationException("record implicit member resolution off (synthesis disabled)");
+        }
+        return r;
     }
 
     /**
@@ -1239,7 +1250,25 @@ public final class JavaParserEngine implements AnalysisEngine {
             return null;
         }
         Node node = associable.toAst().orElse(null);
-        if (node == null || !isSynthetic(node)) {
+        if (node == null) {
+            return null;
+        }
+        // Native implicit record member: with resolver-bearing source solvers (Path A), JavaParser
+        // resolves a record's implicit accessor / canonical ctor natively (see the recognizer). Re-mint
+        // via the same SyntheticMonikers key the index half (RecordProvider) used, so the resolved edge
+        // lands on the synthetic index node (the moniker-consistency invariant). Only reachable with
+        // synthesis on: resolveCallOrRecord/resolveInstantiationOrRecord already safe-degrade these to a
+        // miss when synthesis is off, so no confirmed edge (let alone this re-mint) is produced then.
+        if (node instanceof RecordDeclaration rd && isNativeImplicitRecordMember(r)) {
+            if (r instanceof ResolvedConstructorDeclaration) {
+                return describeRecordImplicit(new RecordImplicitMember(
+                        rd, rd.getNameAsString(), true, erasedParams(rd.getParameters()), List.of()));
+            }
+            ResolvedMethodDeclaration rm = (ResolvedMethodDeclaration) r;
+            return describeRecordImplicit(new RecordImplicitMember(
+                    rd, rm.getName(), false, List.of(), List.of()));
+        }
+        if (!isSynthetic(node)) {
             return null;
         }
         DeclKind kind;
@@ -1300,6 +1329,23 @@ public final class JavaParserEngine implements AnalysisEngine {
         DeclKind kind = impl.constructor() ? DeclKind.CONSTRUCTOR : DeclKind.METHOD;
         return new ResolvedTarget(fqn, fqn, site.file(), site.line(), site.col(), kind,
                 new ResolvedTarget.Synthetic(List.of(), impl.name(), impl.writtenParams()));
+    }
+
+    /**
+     * True if {@code r} is a record's <b>implicit</b> member (a component accessor or the canonical
+     * constructor) that JavaParser materialized <em>natively</em> under Path A. Recognized structurally:
+     * the implicit member has no source body, so its {@code toAst()} is the {@link RecordDeclaration}
+     * itself — whereas an <em>explicit</em> accessor/ctor's {@code toAst()} is its own {@code
+     * MethodDeclaration}/{@code ConstructorDeclaration}, which cleanly excludes the yield-to-real case.
+     * The shared discriminator behind two behaviors: {@code syntheticTarget} re-mints it onto the
+     * SyntheticMonikers key (synthesis on), and the record-aware resolve entry points safe-degrade it to
+     * a miss (synthesis off) so the record feature is uniformly off on both halves.
+     */
+    private static boolean isNativeImplicitRecordMember(Object r) {
+        if (!(r instanceof ResolvedMethodDeclaration || r instanceof ResolvedConstructorDeclaration)) {
+            return false;
+        }
+        return r instanceof AssociableToAST a && a.toAst().orElse(null) instanceof RecordDeclaration;
     }
 
     /** True if {@code node} (or its parent — a field's {@code toAst()} may be the VariableDeclarator) is injected. */

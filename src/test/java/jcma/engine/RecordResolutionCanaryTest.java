@@ -21,10 +21,16 @@ import org.junit.jupiter.api.Test;
  * fallback exists to work around, so a future JavaParser that fixes record resolution natively fails
  * this test loudly instead of letting the fallback silently drift.
  *
- * <p>The setup faithfully reproduces {@link JavaParserEngine}'s split: the cross-file record CU is
- * indexed by a {@link JavaParserTypeSolver} built on a <b>resolver-less</b> {@link LanguageLevel#RAW}
- * config (the frozen {@code sourceSolverConfig} — a settled native-image-safety / refresh-invariance
- * decision), while the file under analysis is parsed by a resolving parser. When JavaParser then
+ * <p><b>Under Path A the engine has moved to resolver-bearing source solvers</b>, so this canary now
+ * documents the <em>abandoned</em> resolver-less shape — a pure JavaParser-behavior pin, no longer the
+ * engine's live configuration. Its resolving counterpart, {@link RecordChainNativeResolveTest}, pins
+ * that flipping this one variable (a real {@code SymbolResolver} on the source solver) resolves the
+ * same accessors natively. (Full retirement of this canary and the Path-B fallback is a later step.)
+ *
+ * <p>The setup reproduces the pre-Path-A split: the cross-file record CU is indexed by a
+ * {@link JavaParserTypeSolver} built on a <b>resolver-less</b> {@link LanguageLevel#RAW} config (the
+ * former frozen {@code sourceSolverConfig}), while the file under analysis is parsed by a resolving
+ * parser. When JavaParser then
  * materializes a record's implicit accessor / canonical constructor, it reaches for the record CU's own
  * (absent) symbol resolver, so {@code .resolve()} <b>throws</b> — today an {@code IllegalStateException:
  * Symbol resolution not configured} (from {@code JavaParserRecordDeclaration$ImplicitGetterMethod

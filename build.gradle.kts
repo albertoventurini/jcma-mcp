@@ -439,3 +439,71 @@ tasks.register("nativeYieldResolveSmoke") {
         println("native yield smoke OK — yield-bearing file resolves under native (cliff closed)")
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Native-safety smoke for the resolver-bearing source solver (Path A — JavaParserEngine.buildParser
+// builds the source-root JavaParserTypeSolvers with a resolving config so JavaParser resolves record
+// chains natively). Asserts that record-accessor chains resolve under the native binary with no
+// NoSuchFieldError — the two record-accessor terminals reached through an Optional chain and a
+// `var`/List chain. Counterpart to the JVM engine tests in ResolveFileRecordMemberTest; mirrors
+// nativeYieldResolveSmoke/nativeJdkGapSmoke (no-pom repo, resolve-file, temp XDG cache).
+tasks.register("nativeRecordChainSmoke") {
+    group = "verification"
+    description = "Native repro — do record-accessor chains resolve under the native binary (no NoSuchFieldError)?"
+    dependsOn(tasks.named("nativeCompile"))
+    doLast {
+        val binary = layout.buildDirectory.file("native/nativeCompile/jcma").get().asFile
+        require(binary.exists()) { "native binary missing (run nativeCompile): $binary" }
+
+        // No-pom/no-jars repo: discover() derives the source root from `package app;`. All records,
+        // all implicit accessors. Optional.get()/List.getFirst() resolve through the JDK index.
+        val repo = layout.buildDirectory.dir("fixtures/native-recordchain").get().asFile
+        repo.deleteRecursively()
+        val appDir = repo.resolve("app").apply { mkdirs() }
+        appDir.resolve("Coordinates.java").writeText(
+            "package app;\npublic record Coordinates(double latitude, double longitude) {}\n")
+        appDir.resolve("Business.java").writeText(
+            "package app;\npublic record Business(java.util.Optional<Coordinates> coordinates) {}\n")
+        appDir.resolve("Event.java").writeText(
+            "package app;\npublic record Event(String displayName) {}\n")
+        appDir.resolve("Holder.java").writeText(
+            "package app;\npublic record Holder(java.util.List<Event> events) {}\n")
+        val chainUses = appDir.resolve("ChainUses.java")
+        chainUses.writeText(
+            """
+            package app;
+            public class ChainUses {
+                double useChained(Business business) {
+                    return business.coordinates().get().latitude(); // Optional<Coordinates>.get() -> Coordinates
+                }
+                String useVar(Holder h) {
+                    var first = h.events().getFirst();               // List<Event>.getFirst() -> Event
+                    return first.displayName();
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val cacheHome = layout.buildDirectory.dir("fixtures/native-recordchain-cache").get().asFile
+        cacheHome.deleteRecursively(); cacheHome.mkdirs()
+        val pb = ProcessBuilder(binary.absolutePath, "resolve-file", chainUses.absolutePath)
+            .redirectErrorStream(true)
+        pb.environment()["JCMA_DEBUG"] = "1"
+        pb.environment()["XDG_CACHE_HOME"] = cacheHome.absolutePath
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        println(output)
+        // A resolved member row is `<REL>\t<enclosing>\tapp.Coordinates#latitude()`; an UNRESOLVED
+        // one never carries the fully-qualified declType, so the descriptor substring proves resolve.
+        val chained = output.contains("app.Coordinates#latitude()")
+        val varCase = output.contains("app.Event#displayName()")
+        if (code != 0 || output.contains("NoSuchFieldError") || !chained || !varCase) {
+            throw GradleException(
+                "native record-chain smoke FAILED (exit=$code) — expected resolved MEMBERREF descriptors " +
+                    "app.Coordinates#latitude() (Optional chain) and app.Event#displayName() (var/List chain), " +
+                    "with no NoSuchFieldError:\n$output")
+        }
+        println("native record-chain smoke OK — record-accessor chains resolve under native (no NoSuchFieldError)")
+    }
+}
