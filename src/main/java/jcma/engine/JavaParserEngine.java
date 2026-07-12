@@ -458,8 +458,14 @@ public final class JavaParserEngine implements AnalysisEngine {
 
     /**
      * Marker for a Java record's language-mandated <b>implicit</b> member — a component accessor or the
-     * canonical constructor — that the engine hand-resolved because JavaSymbolSolver cannot materialize it
-     * cross-file (the record's source CU is parsed resolver-less; see {@code RecordResolutionCanaryTest}).
+     * canonical constructor — resolved by identity from the record's own declaration when JavaParser's
+     * native resolve of the <em>use</em> throws. Under Path A the record's source CU is parsed
+     * resolver-bearing, so implicit members themselves now materialize natively (see
+     * {@code RecordChainNativeResolveTest}); this fallback rescues the residual uses where native resolve
+     * throws on the <em>surrounding expression</em>, not the member — a type reached through a
+     * record/interface encloser, a Java 21 switch pattern-binding argument, or a Lombok-generated
+     * (source-absent) type/method. Those upstream JavaParser limitations are pinned by
+     * {@code JavaParserRecordLimitationCanaryTest}, whose failure is the signal to revisit this fallback.
      * Carries the facts {@link #describe}/{@link #resolveMember} need: the record's own AST (its FQN +
      * source site), the member name (a component name; the record's own name for a constructor), whether
      * it is the constructor, the component types as <em>written</em> (generics-erased — the moniker key,
@@ -470,9 +476,12 @@ public final class JavaParserEngine implements AnalysisEngine {
             List<String> writtenParams, List<String> fqnParams) {}
 
     /**
-     * Resolve a method call, falling back to the record accessor fallback when JavaSymbolSolver's native
-     * resolve throws (the cross-file record-member crash). Only a genuine miss (no record fallback)
-     * rethrows the original failure, so a non-record miss safe-degrades exactly as before.
+     * Resolve a method call, falling back to the record accessor fallback when JavaParser's native
+     * resolve throws — post-Path-A typically because the receiver context is one JavaParser cannot
+     * resolve natively (a type nested through a record/interface, a switch pattern binding, a Lombok
+     * synthetic; see {@code JavaParserRecordLimitationCanaryTest}), not the record member itself. Only a
+     * genuine miss (no record fallback) rethrows the original failure, so a non-record miss safe-degrades
+     * exactly as before.
      */
     private Object resolveCallOrRecord(MethodCallExpr call) {
         Object resolved;
@@ -519,8 +528,9 @@ public final class JavaParserEngine implements AnalysisEngine {
     }
 
     /**
-     * A {@code scope.name()} whose native resolve threw the cross-file record crash → the member it denotes,
-     * hand-resolved from the scope's record type. Returns a {@link RecordImplicitMember} for a component
+     * A {@code scope.name()} whose native resolve threw (post-Path-A: the receiver's type is one JavaParser
+     * cannot resolve natively) → the member it denotes, resolved from the scope's record type. Returns a
+     * {@link RecordImplicitMember} for a component
      * accessor the record does not explicitly declare; the <em>real</em> {@link ResolvedMethodDeclaration}
      * when the record wrote its own accessor of that name (native resolve of the record crashes even for its
      * explicit accessor, but resolving that explicit declaration <em>directly</em> does not need the implicit
