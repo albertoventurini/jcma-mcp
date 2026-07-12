@@ -21,6 +21,9 @@ import java.util.Objects;
  * @param components      a record's components in declared order (name + textual type), reusing
  *                        {@link FieldInfo}; empty for a non-record. Distinct from {@link #fields}
  *                        because a record's components are not {@code FieldDeclaration}s
+ * @param isAbstract      whether the type is declared {@code abstract} — a neutral structural fact
+ *                        (never named "abstract"/"SuperBuilder" beyond this flag), read by a
+ *                        generator whose output differs for a base vs. a concrete leaf
  */
 public record TypeContext(
         String typeName,
@@ -29,7 +32,8 @@ public record TypeContext(
         List<MemberSig> existingMembers,
         List<String> imports,
         boolean isRecord,
-        List<FieldInfo> components) {
+        List<FieldInfo> components,
+        boolean isAbstract) {
 
     public TypeContext {
         Objects.requireNonNull(typeName, "type name");
@@ -41,12 +45,23 @@ public record TypeContext(
     }
 
     /**
-     * A non-record context (the common case) — defaults {@code isRecord=false} and no components, so
-     * existing generator call sites are unaffected by the record-awareness widening.
+     * A non-record context (the common case) — defaults {@code isRecord=false}, no components, and
+     * {@code isAbstract=false}, so existing generator call sites are unaffected by the widenings.
      */
     public TypeContext(String typeName, List<String> annotations, List<FieldInfo> fields,
             List<MemberSig> existingMembers, List<String> imports) {
-        this(typeName, annotations, fields, existingMembers, imports, false, List.of());
+        this(typeName, annotations, fields, existingMembers, imports, false, List.of(), false);
+    }
+
+    /**
+     * A record-aware context that predates the {@code isAbstract} widening — defaults {@code
+     * isAbstract=false}, so record construction sites (a record is never {@code abstract}) are
+     * unaffected.
+     */
+    public TypeContext(String typeName, List<String> annotations, List<FieldInfo> fields,
+            List<MemberSig> existingMembers, List<String> imports, boolean isRecord,
+            List<FieldInfo> components) {
+        this(typeName, annotations, fields, existingMembers, imports, isRecord, components, false);
     }
 
     /** Whether the type carries an annotation with this simple name. */

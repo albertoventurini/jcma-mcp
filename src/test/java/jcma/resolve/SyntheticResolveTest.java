@@ -177,4 +177,40 @@ class SyntheticResolveTest {
                     "D.h()'s .build() is a confirmed ref to the synthetic build()");
         }
     }
+
+    /**
+     * {@code @SuperBuilder} payoff (red-first) — the flat own-fields builder Task 1 emits resolves a
+     * fluent chain CONFIRMED end-to-end, exactly as plain {@code @Builder} does. The fixture's
+     * concrete {@code @SuperBuilder class S} (one {@code int value} field) induces a nested {@code
+     * SBuilder} carrying a fluent {@code value(int)} setter and {@code build()}, plus a static {@code
+     * builder()}. {@code T.h()}'s {@code S.builder().value(3).build()} only type-checks if the
+     * augmentation injected the nested builder and its methods, and a rev-walk only lands here if the
+     * moniker bridge walked the synthetic nested-type path — so a confirmed ref on {@code
+     * superbuilder/S#SBuilder#value(int).} is the whole flat chain plus nested-type moniker
+     * consistency, made observable for {@code @SuperBuilder}.
+     */
+    @Test
+    void superBuilderChainResolvesConfirmedThroughTheNestedSyntheticBuilder(@TempDir Path indexDir) throws Exception {
+        IndexFixture.build(RESOLVE, indexDir);
+        try (EdgeResolver resolver =
+                EdgeResolver.open(indexDir, Workspace.ofSourceRoot(RESOLVE), Metrics.create())) {
+            Symbol fluentSetter = declaration(resolver, "value", "superbuilder/S#SBuilder#value(int).");
+            assertTrue(fluentSetter.isSynthetic(), "the fluent setter is a synthetic builder member");
+
+            References refs = resolver.findReferences(fluentSetter);
+
+            assertEquals(1, refs.groups().size(), "one enclosing group");
+            assertEquals("superbuilder/T#h().", refs.groups().get(0).enclosingMoniker(),
+                    "T.h()'s chain resolved the nested builder's value(int)");
+            assertTrue(refs.groups().get(0).refs().stream()
+                            .anyMatch(r -> r.file().toString().endsWith("T.java")
+                                    && r.snippet().contains("value(3)")),
+                    "the confirmed ref carries T's .value(3) call site");
+
+            // build() closes the chain — it must resolve to S for .value(3) to have been reached at all.
+            Symbol build = declaration(resolver, "build", "superbuilder/S#SBuilder#build().");
+            assertEquals(1, resolver.findReferences(build).totalRefs(),
+                    "T.h()'s .build() is a confirmed ref to the synthetic build()");
+        }
+    }
 }

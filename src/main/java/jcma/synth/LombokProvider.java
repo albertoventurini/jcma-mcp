@@ -112,6 +112,10 @@ public final class LombokProvider implements SyntheticMemberProvider {
         if (type.hasAnnotation("Builder")) {
             addBuilder(out, type);
         }
+        // --- @SuperBuilder: the flat own-fields builder + XBuilderImpl + X(XBuilder) ctor ---
+        if (type.hasAnnotation("SuperBuilder")) {
+            addSuperBuilder(out, type);
+        }
 
         return new ArrayList<>(out.values());
     }
@@ -146,19 +150,56 @@ public final class LombokProvider implements SyntheticMemberProvider {
 
     private void addBuilder(Map<String, SyntheticMember> out, TypeContext type) {
         String builderName = type.typeName() + "Builder";
-        List<SyntheticMember> nested = new ArrayList<>();
-        for (FieldInfo f : dataFields(type)) {
-            // fluent setter: field name, takes the field type, returns the builder, anchored on the field
-            nested.add(SyntheticMember.method(f.name(), builderName, List.of(f.type()), Set.of(),
-                    "Builder", Target.field(f.name())));
-        }
-        nested.add(SyntheticMember.method("build", type.typeName(), List.of(), Set.of(),
-                "Builder", Target.type()));
-        put(out, SyntheticMember.type(builderName, "Builder", Target.type(), nested));
+        put(out, nestedBuilder(type, builderName, "Builder"));
 
         // static builder() → the nested builder type
         addMethod(out, type, "builder", builderName, List.of(), Set.of(SyntheticMember.Mod.STATIC),
                 "Builder", Target.type());
+    }
+
+    /**
+     * The flat non-generic nested builder both {@code @Builder} and {@code @SuperBuilder} emit — a
+     * fluent setter per own field ({@code field(T) → XBuilder}, anchored on the field) plus {@code
+     * build() → X}. Shared so the two entry points stay byte-identical in the builder they mint;
+     * {@code inducing} records the annotation that drove it so the agent sees the real lever.
+     */
+    private SyntheticMember nestedBuilder(TypeContext type, String builderName, String inducing) {
+        List<SyntheticMember> nested = new ArrayList<>();
+        for (FieldInfo f : dataFields(type)) {
+            // fluent setter: field name, takes the field type, returns the builder, anchored on the field
+            nested.add(SyntheticMember.method(f.name(), builderName, List.of(f.type()), Set.of(),
+                    inducing, Target.field(f.name())));
+        }
+        nested.add(SyntheticMember.method("build", type.typeName(), List.of(), Set.of(),
+                inducing, Target.type()));
+        return SyntheticMember.type(builderName, inducing, Target.type(), nested);
+    }
+
+    /**
+     * {@code @SuperBuilder} (Task 1: own fields only, no inheritance flattening). For a <b>concrete</b>
+     * type it emits the same flat plain-{@code @Builder} shape (nested {@code XBuilder} + static {@code
+     * builder()}) plus an empty {@code XBuilderImpl} nested type (so a bare {@code XBuilderImpl}
+     * type-name reference resolves) and the {@code X(XBuilder)} constructor {@code build()} invokes. An
+     * <b>abstract</b> type gets nothing: you call {@code .builder()} only on a concrete leaf, and the
+     * flat own-fields model never reaches an abstract type's builder.
+     */
+    private void addSuperBuilder(Map<String, SyntheticMember> out, TypeContext type) {
+        if (type.isAbstract()) {
+            return;
+        }
+        String builderName = type.typeName() + "Builder";
+        put(out, nestedBuilder(type, builderName, "SuperBuilder"));
+
+        // static builder() → the nested builder type
+        addMethod(out, type, "builder", builderName, List.of(), Set.of(SyntheticMember.Mod.STATIC),
+                "SuperBuilder", Target.type());
+
+        // empty XBuilderImpl nested type — only its bare name needs to resolve (member calls on an
+        // explicitly-XBuilderImpl-typed value stay safe-degraded; the flat chain resolves on XBuilder)
+        put(out, SyntheticMember.type(builderName + "Impl", "SuperBuilder", Target.type(), List.of()));
+
+        // the X(XBuilder) constructor build() invokes (arity-1, param the builder type)
+        addConstructor(out, type, List.of(builderName), "SuperBuilder");
     }
 
     private static void put(Map<String, SyntheticMember> out, SyntheticMember m) {

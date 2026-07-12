@@ -119,8 +119,9 @@ public final class SyntheticAugmentation extends Processor {
                 members.add(new MemberSig(cd.getNameAsString(), cd.getParameters().size()));
             }
         }
+        boolean isAbstract = td.hasModifier(Modifier.Keyword.ABSTRACT);
         return new TypeContext(td.getNameAsString(), simpleAnnotations(td.getAnnotations()), fields,
-                members, imports, false, List.of());
+                members, imports, false, List.of(), isAbstract);
     }
 
     /** Inject one synthetic member into {@code td}, marking the created node with {@link #SYNTHETIC}. */

@@ -507,3 +507,61 @@ tasks.register("nativeRecordChainSmoke") {
         println("native record-chain smoke OK — record-accessor chains resolve under native (no NoSuchFieldError)")
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Native-safety smoke for the @SuperBuilder flat own-fields builder (Task 1). Asserts that a
+// concrete @SuperBuilder builder chain resolves under the native binary — the fluent setter and
+// build() bind to their synthetic nested-builder members. Mirrors nativeRecordChainSmoke
+// (no-pom/no-jars repo, resolve-file, temp XDG cache); the only Lombok dependency is the
+// @SuperBuilder annotation import, which jcma recognises by simple name without the jar present.
+tasks.register("nativeSuperBuilderChainSmoke") {
+    group = "verification"
+    description = "Native repro — does a @SuperBuilder builder chain resolve under the native binary?"
+    dependsOn(tasks.named("nativeCompile"))
+    doLast {
+        val binary = layout.buildDirectory.file("native/nativeCompile/jcma").get().asFile
+        require(binary.exists()) { "native binary missing (run nativeCompile): $binary" }
+
+        // No-pom/no-jars repo: discover() derives the source root from `package app;`. The lombok
+        // import is unresolved (no jar) but recognised by simple name, so S's flat builder is synthesized.
+        val repo = layout.buildDirectory.dir("fixtures/native-superbuilder").get().asFile
+        repo.deleteRecursively()
+        val appDir = repo.resolve("app").apply { mkdirs() }
+        appDir.resolve("S.java").writeText(
+            "package app;\nimport lombok.experimental.SuperBuilder;\n@SuperBuilder\npublic class S {\n    private int value;\n}\n")
+        val chainUses = appDir.resolve("T.java")
+        chainUses.writeText(
+            """
+            package app;
+            public class T {
+                void h() {
+                    S.builder().value(3).build();    // S#SBuilder#value(int) -> SBuilder, build() -> S
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val cacheHome = layout.buildDirectory.dir("fixtures/native-superbuilder-cache").get().asFile
+        cacheHome.deleteRecursively(); cacheHome.mkdirs()
+        val pb = ProcessBuilder(binary.absolutePath, "resolve-file", chainUses.absolutePath)
+            .redirectErrorStream(true)
+        pb.environment()["JCMA_DEBUG"] = "1"
+        pb.environment()["XDG_CACHE_HOME"] = cacheHome.absolutePath
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        println(output)
+        // A resolved member row carries the fully-qualified declType descriptor (nested builder path
+        // joined with `.`, as MEMBERREF_SYNTHETIC); the fluent setter and build() prove the synthetic
+        // nested builder bound under native.
+        val setter = output.contains("app.S.SBuilder#value(int)")
+        val build = output.contains("app.S.SBuilder#build()")
+        if (code != 0 || output.contains("NoSuchFieldError") || !setter || !build) {
+            throw GradleException(
+                "native @SuperBuilder-chain smoke FAILED (exit=$code) — expected resolved MEMBERREF " +
+                    "descriptors for the fluent value(int) setter and build() on the synthetic SBuilder, " +
+                    "with no NoSuchFieldError:\n$output")
+        }
+        println("native @SuperBuilder-chain smoke OK — the flat builder chain resolves under native")
+    }
+}

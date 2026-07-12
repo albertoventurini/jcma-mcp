@@ -250,6 +250,48 @@ class LombokProviderTest {
         assertEquals("Person", build.returnType());
     }
 
+    // ---- @SuperBuilder -----------------------------------------------------------------------
+
+    @Test
+    void concreteSuperBuilderGeneratesFlatBuilderPlusImplAndConstructor() {
+        var members = provider.membersFor(new TypeContext("Person", List.of("SuperBuilder"),
+                List.of(field("name", "String"), field("age", "int")),
+                List.of(), List.of("lombok.experimental.SuperBuilder")));
+        // static builder() returning the nested builder type — every member induced by SuperBuilder
+        SyntheticMember builder = require(members, SyntheticMember.Kind.METHOD, "builder", 0);
+        assertEquals("PersonBuilder", builder.returnType());
+        assertTrue(builder.modifiers().contains(SyntheticMember.Mod.STATIC));
+        assertEquals("SuperBuilder", builder.inducingAnnotation());
+        // the flat nested PersonBuilder: a fluent setter per own field + build() → outer type
+        SyntheticMember nested = require(members, SyntheticMember.Kind.TYPE, "PersonBuilder", 0);
+        SyntheticMember nameSetter = require(nested.members(), SyntheticMember.Kind.METHOD, "name", 1);
+        assertEquals("PersonBuilder", nameSetter.returnType());
+        assertEquals(List.of("String"), nameSetter.paramTypes());
+        assertEquals("SuperBuilder", nameSetter.inducingAnnotation());
+        assertTrue(has(nested.members(), SyntheticMember.Kind.METHOD, "age", 1));
+        assertEquals("Person", require(nested.members(), SyntheticMember.Kind.METHOD, "build", 0).returnType());
+        // empty PersonBuilderImpl nested type (the bare impl name only needs to resolve)
+        SyntheticMember impl = require(members, SyntheticMember.Kind.TYPE, "PersonBuilderImpl", 0);
+        assertTrue(impl.members().isEmpty(), "XBuilderImpl is an empty type");
+        assertEquals("SuperBuilder", impl.inducingAnnotation());
+        // the X(XBuilder) constructor build() invokes
+        SyntheticMember ctor = require(members, SyntheticMember.Kind.CONSTRUCTOR, "Person", 1);
+        assertEquals(List.of("PersonBuilder"), ctor.paramTypes());
+        assertEquals("SuperBuilder", ctor.inducingAnnotation());
+    }
+
+    @Test
+    void abstractSuperBuilderGeneratesNoBuilderMachinery() {
+        // 8-arg canonical TypeContext: non-record (isRecord=false, no components), isAbstract=true.
+        var members = provider.membersFor(new TypeContext("Base", List.of("SuperBuilder"),
+                List.of(field("name", "String")), List.of(),
+                List.of("lombok.experimental.SuperBuilder"), false, List.of(), true));
+        assertFalse(has(members, SyntheticMember.Kind.METHOD, "builder", 0), "abstract: no static builder()");
+        assertFalse(has(members, SyntheticMember.Kind.TYPE, "BaseBuilder", 0), "abstract: no nested builder");
+        assertFalse(has(members, SyntheticMember.Kind.TYPE, "BaseBuilderImpl", 0), "abstract: no impl type");
+        assertFalse(has(members, SyntheticMember.Kind.CONSTRUCTOR, "Base", 1), "abstract: no X(XBuilder) ctor");
+    }
+
     // ---- the lombok-import gate --------------------------------------------------------------
 
     @Test

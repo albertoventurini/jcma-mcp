@@ -309,7 +309,9 @@ public final class Indexer {
                 default -> { /* nested types / enum constants don't gate synthesis */ }
             }
         }
-        return new TypeContext(type.name(), type.annotations(), fields, members, imports, isRecord, components);
+        boolean isAbstract = type.modifiers().contains("abstract");
+        return new TypeContext(type.name(), type.annotations(), fields, members, imports, isRecord, components,
+                isAbstract);
     }
 
     /**
