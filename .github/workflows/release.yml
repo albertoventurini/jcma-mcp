@@ -27,7 +27,7 @@ jobs:
             asset: jcma-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}    # build from the tagged commit, not the default branch
       - uses: graalvm/setup-graalvm@v1
@@ -52,7 +52,7 @@ jobs:
   jvm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - uses: graalvm/setup-graalvm@v1

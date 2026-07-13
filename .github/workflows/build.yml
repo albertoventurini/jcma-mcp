@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # GraalVM 25 ships native-image; setup-graalvm also wires up the C toolchain it needs
       # (build-essential on Linux, Xcode CLT on macOS are already present on the runners).
@@ -47,7 +47,7 @@ jobs:
   jvm-dist:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
