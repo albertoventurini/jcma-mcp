@@ -4,14 +4,20 @@
 # the right tag is in place. Run as the SessionStart hook and as the launcher's self-heal.
 #
 # Usage: jcma-bootstrap.sh <plugin-root> <plugin-data>
-# Args win; CLAUDE_PLUGIN_ROOT/CLAUDE_PLUGIN_DATA are the fallback. We do NOT assume those env
-# vars are exported to the subprocess — the plugin config passes them in explicitly.
+# Args win; jcma-neutral, Codex, and Claude plugin variables are the fallback, in that order.
+# Plugin configs pass the values explicitly rather than assuming a host exports them.
 set -euo pipefail
 
-root="${1:-${CLAUDE_PLUGIN_ROOT:-}}"
-data="${2:-${CLAUDE_PLUGIN_DATA:-}}"
-[ -n "$root" ] || { echo "jcma: plugin root not provided (arg 1 / CLAUDE_PLUGIN_ROOT)" >&2; exit 1; }
-[ -n "$data" ] || { echo "jcma: plugin data dir not provided (arg 2 / CLAUDE_PLUGIN_DATA)" >&2; exit 1; }
+root="${1:-${JCMA_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-}}}}"
+data="${2:-${JCMA_PLUGIN_DATA:-${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-}}}}"
+[ -n "$root" ] || {
+  echo "jcma: plugin root not provided (arg 1 / JCMA_PLUGIN_ROOT / PLUGIN_ROOT / CLAUDE_PLUGIN_ROOT)" >&2
+  exit 1
+}
+[ -n "$data" ] || {
+  echo "jcma: plugin data dir not provided (arg 2 / JCMA_PLUGIN_DATA / PLUGIN_DATA / CLAUDE_PLUGIN_DATA)" >&2
+  exit 1
+}
 
 manifest="$root/.claude-plugin/plugin.json"
 field() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n1; }

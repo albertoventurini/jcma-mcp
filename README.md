@@ -36,7 +36,26 @@ jcma refs <symbol>                   # one-shot CLI queries: refs / def / supert
 ```
 Point an MCP client at the binary with `serve` (see [`.mcp.json`](.mcp.json) for the wiring).
 
-## Install as a Claude Code plugin
+## Install in Codex
+
+Install `jcma` from this repository's plugin marketplace — no manual binary download:
+
+```bash
+codex plugin marketplace add albertoventurini/jcma
+codex plugin add jcma@jcma
+```
+
+Start a new Codex session after installation. You can also open `/plugins` in the Codex CLI, or
+open **Settings → Plugins** in the IDE extension, select the `jcma` marketplace, and install it
+there.
+
+Codex asks you to review plugin hooks before trusting them. Trusting jcma's `SessionStart` hook
+downloads the platform binary when a session starts. If you leave the hook untrusted, the MCP
+launcher performs the same verified download on the first jcma tool call instead, so the plugin
+still self-heals.
+
+## Install in Claude Code
+
 You can install `jcma` as a Claude Code plugin — no manual binary download:
 
 ```
@@ -54,6 +73,30 @@ updates. Platforms without a native build (Windows, other arches) transparently 
 That's it — the first query in a repo triggers a one-time index automatically (later queries, and
 later sessions, reuse the cache under `~/.cache/jcma` and only reconcile changed files). To avoid
 that first-query pause on a large repo, you can pre-warm it once with `jcma index .`.
+
+## Use with another MCP client
+
+Any client that can launch a local stdio MCP server can use jcma:
+
+1. Download the asset for your platform and its `SHA256SUMS` file from the
+   [latest release](https://github.com/albertoventurini/jcma/releases/latest), verify the checksum,
+   and put `jcma` on `PATH`. Unsupported native platforms can use `jcma-jvm.zip` with JDK 25+.
+2. Add a stdio MCP server with command `jcma` and argument `serve`:
+
+   ```json
+   {
+     "mcpServers": {
+       "jcma": {
+         "command": "jcma",
+         "args": ["serve"]
+       }
+     }
+   }
+   ```
+
+The server infers the Java project from its process working directory. Configure the client to
+start it in the workspace, or add `-C` and the client's workspace-root variable before `serve`
+(for example, `jcma -C /path/to/project serve`). The exact workspace variable is client-specific.
 
 ## Status
 The core is built and green through **M3**: M0 returned **GO** on the JavaParser → native-image

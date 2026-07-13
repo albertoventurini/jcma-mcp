@@ -1,0 +1,37 @@
+{
+  "name": "jcma",
+  "version": "0.2.1",
+  "description": "Agent-native Java code intelligence over MCP: semantic definitions, references, type hierarchies, symbol search, grep, and skim.",
+  "author": {
+    "name": "Alberto Venturini",
+    "email": "aventurini@gmail.com",
+    "url": "https://github.com/albertoventurini"
+  },
+  "homepage": "https://github.com/albertoventurini/jcma",
+  "repository": "https://github.com/albertoventurini/jcma",
+  "keywords": ["java", "code-intelligence", "mcp", "navigation"],
+  "mcpServers": {
+    "jcma": {
+      "command": "${PLUGIN_ROOT}/scripts/jcma-launch.sh",
+      "args": ["serve"],
+      "env": {
+        "JCMA_PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "JCMA_PLUGIN_DATA": "${PLUGIN_DATA}"
+      }
+    }
+  },
+  "interface": {
+    "displayName": "jcma",
+    "shortDescription": "Semantic Java navigation for coding agents",
+    "longDescription": "Fast, token-conscious Java code intelligence over MCP, with definitions, references, type hierarchies, symbol search, semantic grep, and file skimming.",
+    "developerName": "Alberto Venturini",
+    "category": "Developer Tools",
+    "capabilities": ["Read"],
+    "websiteURL": "https://github.com/albertoventurini/jcma",
+    "defaultPrompt": [
+      "Use jcma to trace this Java symbol.",
+      "Find all Java references to this declaration.",
+      "Map the Java type hierarchy around this class."
+    ]
+  }
+}

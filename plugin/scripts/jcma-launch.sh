@@ -3,16 +3,24 @@
 # was skipped (e.g. a mid-session update) or its cache was cleared, then exec's it with the given
 # args (e.g. "serve"). $JCMA_BINARY overrides everything — point it at a dev build.
 #
-# The plugin root/data dirs come from the env the plugin config passes in (CLAUDE_PLUGIN_ROOT and
-# CLAUDE_PLUGIN_DATA, set explicitly in .mcp.json — we don't assume they're auto-exported).
+# The plugin root/data dirs may use jcma's client-neutral names, Codex's native names, or Claude's
+# names. That keeps one launcher usable from both plugin formats and from future MCP hosts.
 set -euo pipefail
 
 if [ -n "${JCMA_BINARY:-}" ]; then
   exec "$JCMA_BINARY" "$@"
 fi
 
-root="${CLAUDE_PLUGIN_ROOT:?CLAUDE_PLUGIN_ROOT not set}"
-data="${CLAUDE_PLUGIN_DATA:?CLAUDE_PLUGIN_DATA not set}"
+root="${JCMA_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-}}}"
+data="${JCMA_PLUGIN_DATA:-${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-}}}"
+[ -n "$root" ] || {
+  echo "jcma: plugin root not set (JCMA_PLUGIN_ROOT / PLUGIN_ROOT / CLAUDE_PLUGIN_ROOT)" >&2
+  exit 1
+}
+[ -n "$data" ] || {
+  echo "jcma: plugin data dir not set (JCMA_PLUGIN_DATA / PLUGIN_DATA / CLAUDE_PLUGIN_DATA)" >&2
+  exit 1
+}
 bin="$data/bin/jcma"
 
 if [ ! -x "$bin" ]; then
