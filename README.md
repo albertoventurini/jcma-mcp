@@ -9,7 +9,7 @@ The main design principles are:
 - fast to start: GraalVM native image, no JVM warm-up
 - fast to answer: index read straight from mmap via FFM, no deserialization; lazy resolve-and-cache; incremental LSM updates
 - gentle on memory: aims to beat the standard Java LSP server, `jdt-ls`
-- precise: full type resolution (no heuristics à la Tree-sitter)
+- precise: full type resolution
 - token-conservative
 
 Under the hood it uses **JavaParser + JavaSymbolSolver**, compiled to a **GraalVM native
