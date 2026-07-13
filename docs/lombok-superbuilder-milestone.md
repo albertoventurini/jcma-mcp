@@ -1,9 +1,9 @@
 # Milestone — Lombok `@SuperBuilder` synthetic members
 
-> **Status:** planned. **Type:** synthetic-member provider extension (rides the existing platform under
-> `jcma.synth`; the only new-behaviour code lives in `LombokProvider` + one neutral `TypeContext`
-> widening). **How to use this doc:** each task is self-contained and pickable in a fresh session. Read
-> "Locked decisions" and the **[OPEN]** before Task 1. Honor the repo's red-pause-green gate per task.
+> **Status:** planned. **Type:** synthetic-member provider extension plus a neutral Tier-1 hierarchy
+> widening (rides the existing `jcma.synth` and edge-store platforms; no new persisted segment or resolver
+> subsystem). **How to use this doc:** each task is self-contained and pickable in a fresh session. Read
+> "Locked decisions" before starting. Honor the repo's red-pause-green gate per task.
 
 ## Context
 
@@ -65,35 +65,66 @@ construction (safe-degrade → resolved; injected nodes carry no source range so
 - **Flatten inherited fields into the leaf's builder.** `@SuperBuilder`'s entire purpose is builder
   inheritance; a leaf's chain calls setters for ancestor fields (`MockServiceValidationRawJpa.builder()
   .occurredAt(...)` — `occurredAt` is 2 levels up). Own-fields-only would resolve almost nothing for these
-  deep JPA hierarchies. This flattening is the load-bearing work — see **[OPEN]**.
+  deep JPA hierarchies. This flattening is the load-bearing work; the repository-edge design below is
+  locked for Task 2.
 - **Two-half lock-step is the invariant.** Index and resolve build `TypeContext` independently and must
   synthesize byte-identical members. Any new field on `TypeContext` (supertype info) must be populated
   **symmetrically** by both builders (`Indexer.typeContext` and `SyntheticAugmentation.contextOf`).
-- **Provider stays generator-agnostic.** `TypeContext` never names "SuperBuilder" or "Lombok" in core;
-  new fields are neutral structural facts (a supertype name / inherited fields / abstract flag).
+- **Core stays generator-agnostic.** `TypeContext` never names "SuperBuilder" or "Lombok"; new fields are
+  neutral structural facts (ordered source-ancestor descriptions / abstract flag). `LombokProvider` alone
+  decides which ancestors participate in a `@SuperBuilder` chain and how their fields become setters.
+- **Task 2 is repository-bounded.** Flatten fields only from ancestors whose source is in the indexed
+  codebase. An external/JAR or unresolved ancestor ends collection; fields already collected from nearer
+  in-repo ancestors are retained. Do not add classpath or bytecode inspection solely for `@SuperBuilder`.
+- **Use the existing edge store, not a type-metadata segment.** Tier 1 emits repository-local `EXTENDS`
+  edges into the ordinary per-file `FileIndex`; `LsmStore` persists them through `overlay.log` and
+  `edges.seg`. No `type-meta.seg` or `symbols.seg` metadata section is introduced.
+- **Tier-1 supertype linking is precision-first.** Link an `extends` clause only when package/import/FQN
+  lookup finds one unambiguous repository declaration. Ambiguous or missing targets safe-degrade (no
+  Tier-1 edge); Tier 2 may still resolve them semantically later.
+- **Hidden builder fields use a v1 leaf-wins rule.** While folding root-to-leaf, a nearer field replaces
+  an ancestor field with the same name, regardless of type. Real Lombok retains different-typed overloads,
+  but modelling those would widen the existing name+arity conflict contract for a rare edge case.
+- **Newly resolvable supertypes are discovered incrementally.** Adding or renaming a type queries the
+  existing usage-name index for files mentioning its simple name, reparses those candidates, and retains
+  only files whose actual `extends` clause now links to that type.
 - **Test-first, red-pause-green per task.** Failing tests + fixture, STOP for confirmation, then implement.
   Full unit suite + `./gradlew nativeCompile` + the native builder-chain smoke green.
 
-## [OPEN] — confirm with the user before Task 2
+## Task-2 design — repository-local `EXTENDS` edges + targeted reparsing
 
-**How to gather inherited `@SuperBuilder` fields, keeping the two halves in lock-step.** This is the only
-hard design choice. Both synthesis paths are **per-compilation-unit** today: `TypeContext` carries one
-type's own fields and no `extends` clause. Flattening needs the ancestor chain's fields — cross-type
-information neither half has at synthesis time. Options:
+Both synthesis paths are per-compilation-unit today, while flattening needs cross-type facts. Task 2 keeps
+the provider pure and uses the existing graph rather than adding a persisted type catalog:
 
-- **(A) Resolve-half resolves `extends` via the type solver; index-half folds over persisted `EXTENDS`
-  edges (recommended).** Resolve half: at augmentation, resolve the `extends` clause through the
-  `CombinedTypeSolver` (available in the resolving engine), recursively pulling ancestor `@SuperBuilder`
-  fields. Index half: synthesis currently runs per-type during indexing (the supertype may be unindexed
-  yet), so add a **post-index fold pass** that walks the persisted `EXTENDS` edges (the supertypes axis is
-  already 96.7% — the edges exist) and re-synthesizes each concrete `@SuperBuilder` leaf's builder with
-  ancestor fields folded in. Two mechanisms, one shared field-collection contract; verify they agree.
-- **(B) Own-fields-only (cheap, partial).** Ship Task 1's flat builder with only the leaf's own fields.
-  Resolves shallow / single-level cases; leaf types that add zero own fields (many mocks) stay at ~0.
-  Fallback only if (A) proves too costly.
-
-Recommendation: **(A)**, but Task 1 (own-fields) is built and green first so the inheritance work lands on
-a proven base and (B) is the safety net if (A) slips.
+- **Neutral structural seam.** Extend `Outline`/the structural parse result with the direct class
+  superclass as written and carry a transient, neutral description of each parsed source type (FQN,
+  package/imports, annotations, modifiers, declared fields, file id). Extend `TypeContext` with an ordered
+  root-to-parent list of source-ancestor descriptions (annotations + declared fields); it remains AST-free
+  and generator-agnostic. `LombokProvider` alone selects the contiguous `@SuperBuilder` suffix and folds
+  those fields.
+- **Cold index is two-phase.** Parse/extract all files as today, retain their transient type descriptions,
+  then link unambiguous repository-local superclass names. Emit `EXTENDS` edges and fold ancestor fields
+  root-to-leaf before final synthetic-member emission and `LsmStore.applyEdit`. This adds no second full
+  parse, JavaSymbolSolver pass, or new persisted segment.
+- **Incremental invalidation uses the graph.** Before replacing a changed/deleted file, walk the existing
+  reverse `EXTENDS` closure from its declared types. Reparse those descendant files and the ancestor source
+  files needed to rebuild their contexts, caching each parse within the run. A changed leaf's newly linked
+  ancestor chain is collected from its new parse. For added/renamed types, query usage-name candidates as
+  locked above so formerly unresolved `extends` clauses are reconsidered. Re-emit complete `FileIndex`
+  records; do not patch individual synthetic symbols.
+- **Resolve half mirrors the same contract.** `SyntheticAugmentation` resolves the direct `extends` chain
+  only while each declaration maps back to indexed project source, converts each source declaration to the
+  same neutral type description, and populates the ordered ancestor list. Stop structural collection safely
+  on a cycle, ambiguity, missing source AST, or external/JAR type; the provider stops Lombok field folding
+  at the first non-`@SuperBuilder` ancestor.
+- **Edge coexistence.** Tier-2 hierarchy resolution must not append a duplicate location-less `EXTENDS`
+  edge when the identical `(src, dst, EXTENDS)` edge already came from Tier 1. A later semantic Tier-2 edge
+  may coexist only when Tier 1 deliberately emitted none; Tier 1 never guesses an ambiguous target.
+- **Shared fold contract.** Traverse only the contiguous `@SuperBuilder` source chain, root-to-leaf; ignore
+  static fields. Maintain insertion order with a name-keyed map; on a duplicate, remove the old entry and
+  insert the nearer declaration so the winning field occupies its leaf-relative position. Append the
+  leaf's own fields last under the same rule. Guard structural traversal with visited type monikers, and
+  assert that index and resolve contexts produce identical `SyntheticMember` trees.
 
 ## Tasks
 
@@ -115,19 +146,28 @@ a proven base and (B) is the safety net if (A) slips.
   (resolve half, engine-level + native smoke).
 
 ### Task 2 — Inherited-field flattening (the load-bearing part; resolves the deep hierarchies)
-- **Implement the [OPEN] decision (A):** collect own + all ancestor `@SuperBuilder` fields for each
-  concrete leaf, and emit one flat `XBuilder` carrying setters for the whole set.
-  - `TypeContext`: add neutral supertype info (the `extends` name, or a resolved `inheritedFields` list —
-    whichever keeps both halves symmetric; prefer resolving inherited fields **upstream** of `TypeContext`
-    so the provider stays a pure function of its context).
-  - Index half: post-index fold over `EXTENDS` edges. Resolve half: `extends`-chain resolution at
-    augmentation. Share the ancestor-field-collection logic; assert byte-identical output.
+- **Implement the repository-edge design above:** collect inherited + own fields for each concrete leaf
+  and emit one flat `XBuilder` carrying the whole contiguous in-repo `@SuperBuilder` chain.
+  - Structural/index half: extract direct superclass text, perform the cold two-phase link/fold, emit
+    unambiguous repository-local Tier-1 `EXTENDS` edges, and add reverse-edge/candidate-based incremental
+    invalidation with targeted reparsing.
+  - Resolve half: walk only source-backed resolved ancestors and populate the same neutral inherited-field
+    input. Assert byte-identical provider output for equivalent contexts.
+  - Provider: generate inherited setters before own setters using leaf-wins-by-name; all existing
+    conflict-skip and flat/non-generic builder rules remain unchanged.
 - **Red-first tests:** the 3-level fixture mirroring tiko (`BaseEventJpa` → `ServiceValidationRawJpa`
   (abstract) → `MockServiceValidationRawJpa` (concrete)) → `Mock.builder().<inherited-field>(v)
-  .<own-field>(w).build()` resolves every hop, inherited setters included. **Pause at red.**
+  .<own-field>(w).build()` resolves every hop, inherited setters included. Add index assertions for both
+  Tier-1 `EXTENDS` edges and the inherited synthetic setters, plus an explicit index/resolve member-tree
+  equality assertion. **Pause at red.**
+- **Incremental tests:** changing/removing an ancestor field removes/retypes the leaf setter; adding or
+  renaming a base type repairs a formerly unresolved candidate `extends` edge; unrelated edits do not
+  reparse descendants. Ambiguous same-simple-name bases emit no Tier-1 edge. A hidden same-name leaf field
+  wins. An external/unresolved ancestor stops the fold without failing or inventing a setter.
 - **Simplifications to note (faithful-enough v1):** `@Singular` setters (add/addAll) modelled as a plain
   setter or skipped; `@Builder.Default` ignored (already a documented Lombok-provider simplification);
-  `toBuilder = true` (`X#toBuilder()`) added only if it shows in the miss set.
+  `toBuilder = true` (`X#toBuilder()`) added only if it shows in the miss set; different-typed hidden fields
+  do not produce overloads (leaf wins); external/JAR ancestors are out of scope.
 
 ### Task 3 — QA re-run + tail + docs
 - **Re-run** `qa/scripts/qa-deps-accuracy.sh ~/Work/tiko-trust-rule-engine`: `members·synthetic` rises
@@ -142,28 +182,34 @@ a proven base and (B) is the safety net if (A) slips.
 
 ## Critical files
 - `src/main/java/jcma/synth/LombokProvider.java` — recognise `@SuperBuilder`; emit its flat builder +
-  impl + `X(XBuilder)` ctor; the inherited-field flattening (the only new-behaviour code).
-- `src/main/java/jcma/synth/TypeContext.java` — add `isAbstract` (Task 1) + supertype/inherited-field info
-  (Task 2), neutral; both are the core touch.
-- `src/main/java/jcma/index/Indexer.java` (`typeContext` ~289, `emitSynthetic` ~320) — index-half
-  `TypeContext` + the Task-2 post-index `EXTENDS`-fold pass.
+  impl + `X(XBuilder)` ctor; select and flatten the neutral ancestor descriptions for Task 2.
+- `src/main/java/jcma/synth/TypeContext.java` — add `isAbstract` (Task 1) + ordered neutral source-ancestor
+  descriptions (Task 2); both are populated symmetrically.
+- `src/main/java/jcma/index/Indexer.java` (`typeContext` ~289, `emitSynthetic` ~320) — two-phase cold
+  synthesis, Tier-1 `EXTENDS` emission, and the hierarchy-aware targeted-reparse seam used by incremental
+  indexing.
 - `src/main/java/jcma/engine/SyntheticAugmentation.java` (`contextOf` ~105, `inject` ~127) — resolve-half
-  `TypeContext` + `extends`-chain resolution; `inject` already handles nested `TYPE`/`CONSTRUCTOR`.
+  source-backed `extends`-chain collection; `inject` already handles nested `TYPE`/`CONSTRUCTOR`.
+- `src/main/java/jcma/engine/Outline.java` / `StructuralParser.java` — neutral direct-superclass extraction;
+  no symbol solving or external-classpath inspection.
+- `src/main/java/jcma/workspace/Reconciler.java` — reverse-`EXTENDS` invalidation and usage-name candidate
+  expansion before applying complete replacement file slices.
 - `build.gradle.kts` — extend the native synthetic/record-chain smoke with a `@SuperBuilder` chain.
 - `qa/scripts/…`, `qa/out/*` — Task 3 re-run; `$default$` out-of-contract reconciliation if adopted.
 
 ## Verification
 - **Per task (red-pause-green):** failing tests on the fixtures above, confirmed with the user, then
   green; full unit suite + `./gradlew nativeCompile` + native builder-chain smoke green.
+- **Task-2 structural/incremental:** cold index contains the two repository-local `EXTENDS` edges and the
+  leaf builder's inherited setters; warm ancestor edits update all affected leaf builders and no unrelated
+  files; ambiguous/external ancestors safe-degrade; Tier-2 warming creates no duplicate hierarchy edge.
 - **End-to-end:** tiko `members·synthetic` recall jumps (21.5% → high-80s target); in-repo member recall
   rises; precision holds at 100%; all other axes unchanged.
 - **Regression guard:** plain-`@Builder` (100%) and getter (88%) recall must not drop; record-member
   resolution unchanged; the `-Djcma.synthetic=off` / `JCMA_SYNTHETIC=off` switch disables all providers
   together.
 
-## Open decisions (recommendations; confirm at the noted task)
-- **Inherited-field gathering** — see **[OPEN]**. Recommend (A) (resolve `extends` / fold `EXTENDS`),
-  after Task 1's own-fields base is green.
+## Remaining open decisions (Task 3 only)
 - **`$default$*`** — recommend out-of-contract (Task 3), not synthesized.
 - **Milestone number.** Same status as the record milestone — a `docs/` feature milestone unless it
   graduates to `milestones/<id>/`.
