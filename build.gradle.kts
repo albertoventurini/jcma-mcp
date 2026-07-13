@@ -67,7 +67,7 @@ dependencies {
     implementation("com.github.javaparser:javaparser-symbol-solver-core:3.28.2")
     implementation("org.jline:jline:3.27.1")
 
-    testImplementation(platform("org.junit:junit-bom:5.11.4"))
+    testImplementation(platform("org.junit:junit-bom:6.1.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
