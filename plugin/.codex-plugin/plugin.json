@@ -1,6 +1,6 @@
 {
   "name": "jcma",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Agent-native Java code intelligence over MCP: semantic definitions, references, type hierarchies, symbol search, grep, and skim.",
   "author": {
     "name": "Alberto Venturini",
