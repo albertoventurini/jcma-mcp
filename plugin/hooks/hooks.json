@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/jcma-bootstrap.sh\" \"${CLAUDE_PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_DATA}\""
+            "command": "/usr/bin/env bash -c 'root=$CLAUDE_PLUGIN_ROOT; data=$PLUGIN_DATA; [ -n \"$data\" ] || data=$CLAUDE_PLUGIN_DATA; if [ -x \"$root/scripts/jcma-bootstrap.sh\" ]; then exec \"$root/scripts/jcma-bootstrap.sh\" \"$root\" \"$data\"; fi; codex_home=$CODEX_HOME; [ -n \"$codex_home\" ] || codex_home=$HOME/.codex; [ -n \"$data\" ] || data=$codex_home/plugins/data/jcma-jcma; i=0; while [ \"$i\" -lt 50 ]; do bootstrap=$(find \"$codex_home/plugins/cache\" -path \"*/jcma/*/scripts/jcma-bootstrap.sh\" -type f -print 2>/dev/null | sort | tail -n 1); if [ -n \"$bootstrap\" ]; then root=$(dirname \"$(dirname \"$bootstrap\")\"); exec \"$bootstrap\" \"$root\" \"$data\"; fi; i=$((i + 1)); sleep 0.1; done; echo \"jcma: installed plugin bootstrap not found\" >&2; exit 127'"
           }
         ]
       }

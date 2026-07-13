@@ -1,6 +1,6 @@
 {
   "name": "jcma",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Agent-native Java code intelligence over MCP: semantic definitions, references, type hierarchies, symbol search, grep, and skim.",
   "author": {
     "name": "Alberto Venturini",
@@ -12,12 +12,14 @@
   "keywords": ["java", "code-intelligence", "mcp", "navigation"],
   "mcpServers": {
     "jcma": {
-      "command": "${PLUGIN_ROOT}/scripts/jcma-launch.sh",
-      "args": ["serve"],
-      "env": {
-        "JCMA_PLUGIN_ROOT": "${PLUGIN_ROOT}",
-        "JCMA_PLUGIN_DATA": "${PLUGIN_DATA}"
-      }
+      "command": "/usr/bin/env",
+      "args": [
+        "bash",
+        "-c",
+        "codex_home=\"${CODEX_HOME:-$HOME/.codex}\"; data=\"$codex_home/plugins/data/jcma-jcma\"; bin=\"$data/bin/jcma\"; if [ -x \"$bin\" ]; then exec \"$bin\" \"$@\"; fi; i=0; while [ \"$i\" -lt 50 ]; do launcher=\"$(find \"$codex_home/plugins/cache\" -path '*/jcma/*/scripts/jcma-launch.sh' -type f -print 2>/dev/null | sort | tail -n 1)\"; if [ -n \"$launcher\" ]; then exec env JCMA_PLUGIN_DATA=\"$data\" \"$launcher\" \"$@\"; fi; i=$((i + 1)); sleep 0.1; done; echo 'jcma: installed plugin launcher not found' >&2; exit 127",
+        "jcma-codex-launch",
+        "serve"
+      ]
     }
   },
   "interface": {

@@ -11,16 +11,26 @@ if [ -n "${JCMA_BINARY:-}" ]; then
   exec "$JCMA_BINARY" "$@"
 fi
 
-root="${JCMA_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-}}}"
+script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+root="${JCMA_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${script_dir%/scripts}}}}"
 data="${JCMA_PLUGIN_DATA:-${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-}}}"
-[ -n "$root" ] || {
-  echo "jcma: plugin root not set (JCMA_PLUGIN_ROOT / PLUGIN_ROOT / CLAUDE_PLUGIN_ROOT)" >&2
-  exit 1
-}
-[ -n "$data" ] || {
-  echo "jcma: plugin data dir not set (JCMA_PLUGIN_DATA / PLUGIN_DATA / CLAUDE_PLUGIN_DATA)" >&2
-  exit 1
-}
+if [ -z "$data" ]; then
+  # Codex resolves the MCP cwd relative to the plugin root but does not interpolate plugin
+  # variables in MCP command/env strings. Reuse its normal persistent data dir when present;
+  # otherwise fall back to a host-neutral cache that also works for an untrusted/skipped hook.
+  codex_home="${CODEX_HOME:-${HOME:+$HOME/.codex}}"
+  codex_data="${codex_home:+$codex_home/plugins/data/jcma-jcma}"
+  if [ -n "$codex_data" ] && [ -d "$codex_data" ]; then
+    data="$codex_data"
+  else
+    cache_home="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    [ -n "$cache_home" ] || {
+      echo "jcma: plugin data dir not set and HOME/XDG_CACHE_HOME unavailable" >&2
+      exit 1
+    }
+    data="$cache_home/jcma/plugin"
+  fi
+fi
 bin="$data/bin/jcma"
 
 if [ ! -x "$bin" ]; then

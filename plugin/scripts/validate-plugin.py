@@ -24,15 +24,18 @@ claude_manifest = load(plugin / ".claude-plugin" / "plugin.json")
 codex_manifest = load(plugin / ".codex-plugin" / "plugin.json")
 claude_marketplace = load(repo / ".claude-plugin" / "marketplace.json")
 codex_marketplace = load(repo / ".agents" / "plugins" / "marketplace.json")
-load(plugin / ".mcp.json")
-load(plugin / "hooks" / "hooks.json")
+mcp_manifest = load(plugin / ".mcp.json")
+hooks_manifest = load(plugin / "hooks" / "hooks.json")
 
 errors: list[str] = []
 
 if claude_manifest.get("name") != codex_manifest.get("name"):
     errors.append("Claude and Codex plugin names differ")
-if claude_manifest.get("version") != codex_manifest.get("version"):
-    errors.append("Claude and Codex plugin versions differ")
+claude_version = claude_manifest.get("version")
+codex_version = codex_manifest.get("version")
+codex_base_version = codex_version.split("+", 1)[0] if isinstance(codex_version, str) else None
+if claude_version != codex_base_version:
+    errors.append("Claude and Codex plugin base versions differ")
 
 for label, marketplace in (
     ("Claude", claude_marketplace),
@@ -61,12 +64,40 @@ if policy.get("authentication") not in {"ON_INSTALL", "ON_USE"}:
 if not codex_entry.get("category"):
     errors.append("Codex marketplace category is required")
 
-servers = codex_manifest.get("mcpServers", {})
-server = servers.get("jcma", {}) if isinstance(servers, dict) else {}
-if server.get("command") != "${PLUGIN_ROOT}/scripts/jcma-launch.sh":
-    errors.append("Codex MCP server does not use the shared launcher")
-if server.get("args") != ["serve"]:
-    errors.append("Codex MCP server must launch jcma serve")
+codex_servers = codex_manifest.get("mcpServers", {})
+codex_server = codex_servers.get("jcma", {}) if isinstance(codex_servers, dict) else {}
+if codex_server.get("command") != "/usr/bin/env":
+    errors.append("Codex MCP server must use an absolute executable path")
+codex_args = codex_server.get("args", [])
+if (
+    not isinstance(codex_args, list)
+    or len(codex_args) != 5
+    or codex_args[:2] != ["bash", "-c"]
+    or codex_args[-2:] != ["jcma-codex-launch", "serve"]
+    or "plugins/data/jcma-jcma" not in codex_args[2]
+    or "jcma-launch.sh" not in codex_args[2]
+):
+    errors.append("Codex MCP server must launch the persistent jcma binary with cache self-heal")
+if "cwd" in codex_server:
+    errors.append("Codex MCP server must inherit the workspace cwd")
+
+claude_servers = mcp_manifest.get("mcpServers", {})
+claude_server = claude_servers.get("jcma", {}) if isinstance(claude_servers, dict) else {}
+if claude_server.get("command") != "${CLAUDE_PLUGIN_ROOT}/scripts/jcma-launch.sh":
+    errors.append("Claude MCP server does not use the shared launcher")
+
+session_start = hooks_manifest.get("hooks", {}).get("SessionStart", [])
+try:
+    hook_command = session_start[0]["hooks"][0]["command"]
+except (IndexError, KeyError, TypeError):
+    hook_command = ""
+if (
+    not hook_command.startswith("/usr/bin/env bash -c ")
+    or "plugins/cache" not in hook_command
+    or "jcma-bootstrap.sh" not in hook_command
+    or "PLUGIN_DATA" not in hook_command
+):
+    errors.append("SessionStart must use the cache-independent Codex/Claude bootstrap command")
 
 for relative in (
     "scripts/jcma-bootstrap.sh",

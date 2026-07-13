@@ -25,7 +25,7 @@ version="$(field version)"
 repo_url="$(field repository)"
 repo="${repo_url#https://github.com/}"; repo="${repo%.git}"
 
-# The binary release tracks the plugin version: plugin 0.3.0 fetches the v0.3.0 binaries. Cut a
+# The binary release tracks the plugin version: plugin 0.3.1 fetches the v0.3.1 binaries. Cut a
 # matching `v<version>` release whenever you bump the plugin version, or the download 404s. Both
 # knobs are overridable for testing / forks.
 tag="${JCMA_RELEASE_TAG:-v$version}"
@@ -56,8 +56,17 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# Download the asset, then verify it against the published SHA256SUMS.
-curl -fsSL -o "$tmp/$asset" "$base/$asset"
+# Download the asset, then verify it against the published SHA256SUMS. During local development the
+# plugin manifest may reach Codex before its matching GitHub release exists. Keep an older working
+# binary in that case and retry on the next SessionStart; a first install still fails explicitly.
+if ! curl -fsSL -o "$tmp/$asset" "$base/$asset"; then
+  if [ -x "$bin" ]; then
+    echo "jcma: warning — $tag is not downloadable yet; keeping the installed binary" >&2
+    exit 0
+  fi
+  echo "jcma: failed to download $tag and no installed binary is available" >&2
+  exit 1
+fi
 if curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null; then
   expected="$(awk -v a="$asset" '$2==a || $2=="*"a {print $1}' "$tmp/SHA256SUMS" | head -n1)"
   if [ -n "$expected" ]; then
