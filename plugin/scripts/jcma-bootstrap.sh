@@ -25,7 +25,7 @@ version="$(field version)"
 repo_url="$(field repository)"
 repo="${repo_url#https://github.com/}"; repo="${repo%.git}"
 
-# The binary release tracks the plugin version: plugin 0.3.1 fetches the v0.3.1 binaries. Cut a
+# The binary release tracks the plugin version: plugin 0.3.2 fetches the v0.3.2 binaries. Cut a
 # matching `v<version>` release whenever you bump the plugin version, or the download 404s. Both
 # knobs are overridable for testing / forks.
 tag="${JCMA_RELEASE_TAG:-v$version}"

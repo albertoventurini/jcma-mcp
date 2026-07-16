@@ -65,7 +65,7 @@ actual="$(env -i PATH="$PATH" HOME="$fallback_home" \
 # launcher can configure its writable cache. Exercise the exact inline command from plugin.json.
 codex_home="$tmp/codex-home"
 mkdir -p "$codex_home/plugins/data/jcma-jcma/bin"
-launcher_dir="$codex_home/plugins/cache/jcma/jcma/0.3.1/scripts"
+launcher_dir="$codex_home/plugins/cache/jcma/jcma/0.3.2/scripts"
 mkdir -p "$launcher_dir"
 cp "$plugin/scripts/jcma-launch.sh" "$launcher_dir/jcma-launch.sh"
 chmod +x "$launcher_dir/jcma-launch.sh"
@@ -87,7 +87,7 @@ actual="$(cd "$repo" && env -u JCMA_BINARY CODEX_HOME="$codex_home" /usr/bin/env
 # SessionStart may be discovered from one cache version after Codex has already replaced it. The
 # hook must start independently, find the current cached bootstrap, and preserve the plugin data dir.
 hook_home="$tmp/hook-home"
-hook_root="$hook_home/plugins/cache/jcma/jcma/0.3.1/scripts"
+hook_root="$hook_home/plugins/cache/jcma/jcma/0.3.2/scripts"
 hook_data="$tmp/hook-data"
 mkdir -p "$hook_root" "$hook_data"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "$1" "$2"\n' > "$hook_root/jcma-bootstrap.sh"
