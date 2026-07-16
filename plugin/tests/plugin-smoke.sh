@@ -42,6 +42,16 @@ actual="$(env -i PATH="$PATH" JCMA_BINARY="$tmp/override/bin/jcma" \
   "$plugin/scripts/jcma-launch.sh" serve)"
 [ "$actual" = override ] || { echo "JCMA_BINARY did not win: $actual" >&2; exit 1; }
 
+# The MCP process cannot write ~/.cache in Codex's sandbox. The launcher must instead place all
+# jcma cache artifacts under the plugin's persistent data directory, including dev overrides.
+cache_probe="$tmp/cache-probe"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$XDG_CACHE_HOME"\n' > "$cache_probe"
+chmod +x "$cache_probe"
+actual="$(env -i PATH="$PATH" JCMA_PLUGIN_ROOT="$plugin" JCMA_PLUGIN_DATA="$tmp/generic" \
+  JCMA_BINARY="$cache_probe" "$plugin/scripts/jcma-launch.sh" serve)"
+[ "$actual" = "$tmp/generic/cache" ] || {
+  echo "launcher did not redirect jcma cache: $actual" >&2; exit 1; }
+
 fallback_home="$tmp/fallback-home"
 fallback_data="$fallback_home/.cache/jcma/plugin"
 mkdir -p "$fallback_data/bin"
@@ -51,11 +61,15 @@ actual="$(env -i PATH="$PATH" HOME="$fallback_home" \
   "$plugin/scripts/jcma-launch.sh" serve)"
 [ "$actual" = fallback ] || { echo "derived root/data fallback failed: $actual" >&2; exit 1; }
 
-# Codex must launch from the user's workspace, not from its versioned plugin cache. Exercise the
-# exact inline command from plugin.json with a persistent-data binary and assert cwd is inherited.
+# Codex must launch from the user's workspace through the versioned plugin launcher, so the
+# launcher can configure its writable cache. Exercise the exact inline command from plugin.json.
 codex_home="$tmp/codex-home"
 mkdir -p "$codex_home/plugins/data/jcma-jcma/bin"
-printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "$1" "$PWD"\n' \
+launcher_dir="$codex_home/plugins/cache/jcma/jcma/0.3.1/scripts"
+mkdir -p "$launcher_dir"
+cp "$plugin/scripts/jcma-launch.sh" "$launcher_dir/jcma-launch.sh"
+chmod +x "$launcher_dir/jcma-launch.sh"
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s\\n" "$1" "$PWD" "$XDG_CACHE_HOME"\n' \
   > "$codex_home/plugins/data/jcma-jcma/bin/jcma"
 chmod +x "$codex_home/plugins/data/jcma-jcma/bin/jcma"
 mapfile -t codex_args < <(python3 - "$plugin/.codex-plugin/plugin.json" <<'PY'
@@ -66,8 +80,9 @@ for arg in json.load(open(sys.argv[1]))["mcpServers"]["jcma"]["args"]:
     print(arg)
 PY
 )
-actual="$(cd "$repo" && CODEX_HOME="$codex_home" /usr/bin/env "${codex_args[@]}")"
-[ "$actual" = "serve|$repo" ] || { echo "Codex launcher did not preserve workspace cwd: $actual" >&2; exit 1; }
+actual="$(cd "$repo" && env -u JCMA_BINARY CODEX_HOME="$codex_home" /usr/bin/env "${codex_args[@]}")"
+[ "$actual" = "serve|$repo|$codex_home/plugins/data/jcma-jcma/cache" ] || {
+  echo "Codex launcher did not preserve cwd and configure cache: $actual" >&2; exit 1; }
 
 # SessionStart may be discovered from one cache version after Codex has already replaced it. The
 # hook must start independently, find the current cached bootstrap, and preserve the plugin data dir.

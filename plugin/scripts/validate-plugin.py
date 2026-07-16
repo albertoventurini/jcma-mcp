@@ -78,6 +78,8 @@ if (
     or "jcma-launch.sh" not in codex_args[2]
 ):
     errors.append("Codex MCP server must launch the persistent jcma binary with cache self-heal")
+if 'if [ -x "$bin" ]' in codex_args[2]:
+    errors.append("Codex MCP server must route installed binaries through jcma-launch.sh")
 if "cwd" in codex_server:
     errors.append("Codex MCP server must inherit the workspace cwd")
 

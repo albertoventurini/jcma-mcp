@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 # MCP server entrypoint. Resolves the jcma binary, self-healing if the SessionStart bootstrap
 # was skipped (e.g. a mid-session update) or its cache was cleared, then exec's it with the given
-# args (e.g. "serve"). $JCMA_BINARY overrides everything — point it at a dev build.
+# args (e.g. "serve"). $JCMA_BINARY overrides the installed executable — point it at a dev build.
 #
 # The plugin root/data dirs may use jcma's client-neutral names, Codex's native names, or Claude's
 # names. That keeps one launcher usable from both plugin formats and from future MCP hosts.
 set -euo pipefail
-
-if [ -n "${JCMA_BINARY:-}" ]; then
-  exec "$JCMA_BINARY" "$@"
-fi
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 root="${JCMA_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${script_dir%/scripts}}}}"
@@ -24,14 +20,22 @@ if [ -z "$data" ]; then
     data="$codex_data"
   else
     cache_home="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
-    [ -n "$cache_home" ] || {
-      echo "jcma: plugin data dir not set and HOME/XDG_CACHE_HOME unavailable" >&2
-      exit 1
-    }
+    # A JCMA_BINARY development override is useful in hermetic test runners too, where neither
+    # HOME nor XDG_CACHE_HOME is provided. /tmp is the portable writable fallback there.
+    cache_home="${cache_home:-${TMPDIR:-/tmp}}"
     data="$cache_home/jcma/plugin"
   fi
 fi
 bin="$data/bin/jcma"
+
+# Codex's MCP child may read the user's home directory but is not allowed to write ~/.cache.
+# Keep jcma's index, lock, JDK signatures, and call log with the plugin's persistent data instead.
+# JCMA_CACHE_HOME is an explicit escape hatch for development and restricted hosts.
+export XDG_CACHE_HOME="${JCMA_CACHE_HOME:-$data/cache}"
+
+if [ -n "${JCMA_BINARY:-}" ]; then
+  exec "$JCMA_BINARY" "$@"
+fi
 
 if [ ! -x "$bin" ]; then
   # Keep stdout clean — bootstrap chatter must not leak into the JSON-RPC stream.

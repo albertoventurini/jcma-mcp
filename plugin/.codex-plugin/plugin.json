@@ -1,6 +1,6 @@
 {
   "name": "jcma",
-  "version": "0.3.1",
+  "version": "0.3.1+codex.20260716045055",
   "description": "Agent-native Java code intelligence over MCP: semantic definitions, references, type hierarchies, symbol search, grep, and skim.",
   "author": {
     "name": "Alberto Venturini",
@@ -9,14 +9,19 @@
   },
   "homepage": "https://github.com/albertoventurini/jcma",
   "repository": "https://github.com/albertoventurini/jcma",
-  "keywords": ["java", "code-intelligence", "mcp", "navigation"],
+  "keywords": [
+    "java",
+    "code-intelligence",
+    "mcp",
+    "navigation"
+  ],
   "mcpServers": {
     "jcma": {
       "command": "/usr/bin/env",
       "args": [
         "bash",
         "-c",
-        "codex_home=\"${CODEX_HOME:-$HOME/.codex}\"; data=\"$codex_home/plugins/data/jcma-jcma\"; bin=\"$data/bin/jcma\"; if [ -x \"$bin\" ]; then exec \"$bin\" \"$@\"; fi; i=0; while [ \"$i\" -lt 50 ]; do launcher=\"$(find \"$codex_home/plugins/cache\" -path '*/jcma/*/scripts/jcma-launch.sh' -type f -print 2>/dev/null | sort | tail -n 1)\"; if [ -n \"$launcher\" ]; then exec env JCMA_PLUGIN_DATA=\"$data\" \"$launcher\" \"$@\"; fi; i=$((i + 1)); sleep 0.1; done; echo 'jcma: installed plugin launcher not found' >&2; exit 127",
+        "codex_home=\"${CODEX_HOME:-$HOME/.codex}\"; data=\"$codex_home/plugins/data/jcma-jcma\"; i=0; while [ \"$i\" -lt 50 ]; do launcher=\"$(find \"$codex_home/plugins/cache\" -path '*/jcma/*/scripts/jcma-launch.sh' -type f -print 2>/dev/null | sort | tail -n 1)\"; if [ -n \"$launcher\" ]; then exec env JCMA_PLUGIN_DATA=\"$data\" \"$launcher\" \"$@\"; fi; i=$((i + 1)); sleep 0.1; done; echo 'jcma: installed plugin launcher not found' >&2; exit 127",
         "jcma-codex-launch",
         "serve"
       ]
@@ -28,7 +33,9 @@
     "longDescription": "Fast, token-conscious Java code intelligence over MCP, with definitions, references, type hierarchies, symbol search, semantic grep, and file skimming.",
     "developerName": "Alberto Venturini",
     "category": "Developer Tools",
-    "capabilities": ["Read"],
+    "capabilities": [
+      "Read"
+    ],
     "websiteURL": "https://github.com/albertoventurini/jcma",
     "defaultPrompt": [
       "Use jcma to trace this Java symbol.",
