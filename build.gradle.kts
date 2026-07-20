@@ -10,7 +10,7 @@
 
 plugins {
     application
-    id("org.graalvm.buildtools.native") version "1.1.1"
+    id("org.graalvm.buildtools.native") version "1.1.5"
 }
 
 group = "jcma"
