@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # build.gradle.kts pins the toolchain to the GraalVM vendor for compile + test
       # (not just nativeCompile), so the test job needs GraalVM 25, not plain Temurin.
