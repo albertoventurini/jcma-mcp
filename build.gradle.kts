@@ -10,7 +10,7 @@
 
 plugins {
     application
-    id("org.graalvm.buildtools.native") version "1.1.1"
+    id("org.graalvm.buildtools.native") version "1.1.11"
 }
 
 group = "jcma"
@@ -80,7 +80,7 @@ dependencies {
     // (OracleLombokModeTest) runs Lombok as an annotation processor in a `java` subprocess over
     // qa/fixtures/lombok. A dedicated configuration — NOT testImplementation — keeps Lombok off
     // jcma's own test compile/runtime classpath, so its processor never activates on jcma's sources.
-    lombokJar("org.projectlombok:lombok:1.18.46")
+    lombokJar("org.projectlombok:lombok:1.18.48")
 }
 
 java {
